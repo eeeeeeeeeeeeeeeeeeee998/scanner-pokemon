@@ -55,6 +55,18 @@ nav button{flex:1}
 #panel textarea{width:100%;font:inherit;border-radius:8px;padding:8px}
 #panel .small{width:110px}
 #addPhoto{width:100%;margin-bottom:12px}
+#detected{margin:8px 12px 14px;padding:12px;background:#0b294d;border:2px solid #ffcb05;border-radius:14px}
+#detected h3{margin:0 0 6px}
+#detected .pricegrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#detected .pricecell{background:#174477;padding:8px;border-radius:8px;text-align:center}
+#detected .pricecell b{display:block;font-size:17px}
+#gradeSection label{display:block;margin:12px 0}
+#gradeSection input[type=file]{display:block;width:100%;margin-top:6px}
+#gradeEstimate{margin:12px 0;padding:12px;border-radius:12px;background:#0b294d}
+#gradeEstimate .score{font-size:28px;font-weight:800;color:#ffcb05}
+#gradePhotoPreview figure{width:calc(50% - 4px)}
+#gradePhotoPreview img{width:100%;border-radius:8px}
+#detected .muted{font-size:13px;color:#c4dbf7}
 [hidden]{display:none!important}
   nav{position:relative;z-index:3}
   #start{z-index:3}
@@ -65,6 +77,7 @@ nav button{flex:1}
 <div id="stage"><video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas>
   
   <button id="start">▶ Commencer le scan</button></div>
+<div id="detected" hidden aria-live="polite"></div>
 <nav><button id="showColl">📚 Ma collection</button><button id="showGrade">🏅 Gradation</button><button id="showSet">⚙️ Réglages</button></nav>
 <div id="status">Chargement…</div>
 <div id="coll" hidden>
@@ -77,9 +90,21 @@ nav button{flex:1}
   <div id="results"></div>
   <div id="items"></div>
 </div>
-<section id="gradeSection" hidden style="padding:0 16px 24px"><h2>🏅 Gradation</h2><p>Prix raw et PSA 7, 8, 9, 10</p><input id="gradeSearch" placeholder="Rechercher une carte" style="width:100%"><div id="gradeResults"></div><div id="gradeDetail" aria-live="polite"></div></section><div id="settings" hidden>
+<section id="gradeSection" hidden style="padding:0 16px 24px">
+  <h2>🏅 Gradation et estimation par photo</h2>
+  <p>Photographiez le devant et le dos de la carte, bien à plat et avec un bon éclairage.</p>
+  <label>Photo du devant <input id="gradeFront" type="file" accept="image/*" capture="environment"></label>
+  <label>Photo du dos <input id="gradeBack" type="file" accept="image/*" capture="environment"></label>
+  <div id="gradePhotoPreview" class="photos"></div>
+  <button id="estimateGrade" type="button">🔎 Analyser les photos</button>
+  <div id="gradeEstimate" aria-live="polite"></div>
+  <hr>
+  <h3>Prix d'une carte</h3>
+  <input id="gradeSearch" placeholder="Rechercher une carte" style="width:100%">
+  <div id="gradeResults"></div><div id="gradeDetail" aria-live="polite"></div>
+</section><div id="settings" hidden>
   <h2>Réglages</h2>
-  <label>Langue des cartes <select id="lang"><option value="en">Anglais</option><option value="fr">Français</option></select></label>
+  <label>Langue des cartes <select id="lang"><option value="fr" selected>Français</option><option value="en">Anglais</option></select></label>
   <label>Monnaie <select id="currency"><option value="CAD">Dollar canadien</option><option value="USD">Dollar américain</option><option value="EUR">Euro</option></select></label>
   <label><input type="checkbox" id="vibrate"> Vibrer quand une carte est reconnue</label>
   <label>Clé API PokeInvest gratuite <input id="psaKey" type="password" autocomplete="off" style="width:100%"></label><p><a href="https://www.pokeinvest.io/data-api/free" target="_blank" rel="noopener">Obtenir une clé gratuite</a></p><p>Ma collection : <button id="export">Sauvegarder</button> <button id="import">Restaurer</button></p>
@@ -100,7 +125,7 @@ const prices = new Map();        // clé -> fiche complète
 let shown = [], scanning = false;
 
 /* ---------- Réglages et monnaie ---------- */
-const settings = {lang: 'en', currency: 'CAD', vibrate: true};
+const settings = {lang: 'fr', currency: 'CAD', vibrate: true};
 let rates = {USD: 1};
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem('settings')));
@@ -168,7 +193,17 @@ async function loadIndex() {
   const lang = $('lang').value;
   status('Chargement de la liste des cartes…');
   try {
-    const list = await getJSON(`cartes-${lang}.json`);
+    let list;
+    try {
+      list = await getJSON(`cartes-${lang}.json`);
+    } catch (e) {
+      if (lang === 'fr') throw e;
+      list = await getJSON('cartes-fr.json');
+      lang = 'fr';
+      $('lang').value = 'fr';
+      settings.lang = 'fr';
+      saveSettings();
+    }
     if ($('lang').value !== lang) return;
     refs.clear(); prices.clear();
     for (const [id, name, image, h] of list) {
@@ -177,7 +212,7 @@ async function loadIndex() {
     }
     status(`Prêt : ${refs.size} cartes reconnaissables.`);
   } catch {
-    status("Liste des cartes absente. Lancez l'action « Cartes » dans GitHub, puis rechargez la page.");
+    status("Liste des cartes absente. Ajoutez cartes-fr.json au même endroit que index.html, puis rechargez la page.");
   }
 }
 
@@ -355,6 +390,65 @@ function scanCell(src, c) {
 const gridSize = () => GRIDS[settings.grid] || GRIDS[0];
 let candidates=[];
 function stabilize(found){const next=[],good=[];for(const f of found){const m={x:(f.q[0].x+f.q[2].x)/2,y:(f.q[0].y+f.q[2].y)/2};const prev=candidates.find(t=>t.key===f.key&&Math.hypot(t.x-m.x,t.y-m.y)<55);const n=prev?prev.n+1:1;next.push({key:f.key,...m,n});if(n>=2)good.push(f);}candidates=next;return good;}
+
+let lastDetectedKey = '';
+let detectedRenderToken = 0;
+
+async function loadPokeInvest(key) {
+  if (!psaKey.value.trim()) throw new Error('Ajoutez votre clé API PokeInvest dans Réglages pour afficher les prix PSA.');
+  if (psaCache.has(key)) return psaCache.get(key);
+  const r = refs.get(key);
+  const headers = {'X-API-Key': psaKey.value.trim()};
+  let res = await fetch(`https://www.pokeinvest.io/api/prices/${encodeURIComponent(r.id)}`, {headers});
+  if (res.status === 404) {
+    const d = await fetchCard(key).promise;
+    const q = [r.name, d?.set?.name, d?.localId].filter(Boolean).join(' ');
+    const sr = await fetch(`https://www.pokeinvest.io/api/search?q=${encodeURIComponent(q)}&limit=5`);
+    if (!sr.ok) throw new Error('Recherche PokeInvest impossible');
+    const options = (await sr.json()).cards || [];
+    const match = options.find(x => x.name?.toLowerCase().includes(r.name.toLowerCase()) &&
+      (!d?.localId || x.name.includes(String(d.localId))));
+    if (!match) throw new Error('Carte introuvable dans PokeInvest');
+    res = await fetch(`https://www.pokeinvest.io/api/prices/${encodeURIComponent(match.id)}`, {headers});
+  }
+  if (!res.ok) throw new Error(`PokeInvest API ${res.status}`);
+  const data = await res.json();
+  psaCache.set(key, data);
+  return data;
+}
+
+async function updateDetectedPrices(found) {
+  const box = $('detected');
+  if (!found.length) {
+    box.hidden = true;
+    lastDetectedKey = '';
+    return;
+  }
+  const key = found[0].key;
+  if (key === lastDetectedKey) return;
+  lastDetectedKey = key;
+  const token = ++detectedRenderToken;
+  const r = refs.get(key);
+  box.hidden = false;
+  box.innerHTML = `<h3>${esc(r.name)} <small>(${esc(r.id)})</small></h3><p>Chargement des prix…</p>`;
+  const d = await fetchCard(key).promise;
+  if (token !== detectedRenderToken) return;
+  const raw = priceOf(d);
+  let cells = `<div class="pricecell"><span>RAW</span><b>${raw ? show(raw.v, raw.cur) : 'N/D'}</b></div>`;
+  try {
+    const data = await loadPokeInvest(key);
+    if (token !== detectedRenderToken) return;
+    const values = [7,8,9,10].map(g => (data.graded || []).find(v =>
+      v.grader === 'PSA' && String(v.grade) === String(g))?.median_usd);
+    cells += values.map((v,i) => `<div class="pricecell"><span>PSA ${i+7}</span><b>${Number.isFinite(v) ? show(v, '$ US') : 'N/D'}</b></div>`).join('');
+    box.innerHTML = `<h3>${esc(r.name)} <small>(${esc(r.id)})</small></h3><div class="pricegrid">${cells}</div><p class="muted">Prix médians indicatifs · RAW via TCGdex, PSA via PokeInvest.</p><button id="detectedDetails" type="button">Voir la fiche complète</button>`;
+  } catch (e) {
+    if (token !== detectedRenderToken) return;
+    box.innerHTML = `<h3>${esc(r.name)} <small>(${esc(r.id)})</small></h3><div class="pricegrid">${cells}</div><p class="muted">${esc(e.message)} Les prix PSA seront affichés dès que la clé API sera configurée.</p><button id="detectedDetails" type="button">Voir la fiche complète</button>`;
+  }
+  $('detectedDetails').onclick = () => openCard(key, found[0].alts || []);
+}
+
 function scan(){
  if(scanning&&video.videoWidth&&$('panel').hidden&&!$('stage').hidden){
   const vw=video.videoWidth,vh=video.videoHeight,ar=$('stage').clientWidth/$('stage').clientHeight;
@@ -363,8 +457,8 @@ function scan(){
   frame.getContext('2d',{willReadFrequently:true}).drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,frame.width,frame.height);
   let src;try{const result=findQuads();src=result.src;const found=[];
    for(const q of result.quads.slice(0,18)){const top=identify(src,[q]);if(!top.length||top[0][1]>245)continue;const rival=top.find(([id])=>refs.get(id).name!==refs.get(top[0][0]).name);if(rival&&rival[1]-top[0][1]<18)continue;found.push({q,key:top[0][0],alts:top.slice(1).map(v=>v[0])});}
-   shown=track(stabilize(found));shown.forEach(drawCard);
-   status(shown.length?`${shown.length} carte(s) reconnue(s). Touchez pour les détails.`:`Recherche des cartes : ${result.quads.length} forme(s) candidate(s).`);
+   shown=track(stabilize(found));shown.forEach(drawCard);updateDetectedPrices(shown);
+   status(shown.length?`${shown.length} carte(s) reconnue(s). Les prix s’affichent sous la caméra.`:`Recherche des cartes : ${result.quads.length} forme(s) candidate(s).`);
   }catch(e){console.error(e);status('Erreur scan : '+e.message);}finally{src?.delete();}
  }
  setTimeout(scan,250);
@@ -644,7 +738,110 @@ const psaKey=$('psaKey'),psaCache=new Map();let selectedGrade=null;
 try{psaKey.value=localStorage.getItem('pokeinvestKey')||'';}catch{}
 psaKey.onchange=()=>{try{localStorage.setItem('pokeinvestKey',psaKey.value.trim());}catch{}psaCache.clear();};
 $('gradeSearch').oninput=()=>{const q=$('gradeSearch').value.toLowerCase().trim(),box=$('gradeResults');box.replaceChildren();if(q.length<3)return;for(const [key,r] of [...refs].filter(([,r])=>(r.name+' '+r.id).toLowerCase().includes(q)).slice(0,15)){const b=document.createElement('button');b.className='alt';b.textContent=`${r.name} (${r.id})`;b.onclick=()=>showGrade(key);box.append(b);}};
-async function showGrade(key){selectedGrade=key;const r=refs.get(key),box=$('gradeDetail');if(!r)return;box.replaceChildren();const h=document.createElement('h3');h.textContent=`${r.name} (${r.id})`;box.append(h);const msg=document.createElement('p');box.append(msg);if(!psaKey.value.trim()){msg.textContent='Ajoutez votre clé gratuite dans Réglages.';return;}msg.textContent='Chargement des prix…';try{let data=psaCache.get(key);if(!data){const headers={'X-API-Key':psaKey.value.trim()};let res=await fetch(`https://www.pokeinvest.io/api/prices/${encodeURIComponent(r.id)}`,{headers});if(res.status===404){const d=await fetchCard(key).promise;const q=[r.name,d?.set?.name,d?.localId].filter(Boolean).join(' ');const sr=await fetch(`https://www.pokeinvest.io/api/search?q=${encodeURIComponent(q)}&limit=5`);if(!sr.ok)throw Error('Recherche impossible');const options=(await sr.json()).cards||[];const match=options.find(x=>x.name?.toLowerCase().includes(r.name.toLowerCase())&&(!d?.localId||x.name.includes(String(d.localId))));if(!match)throw Error('Carte introuvable');res=await fetch(`https://www.pokeinvest.io/api/prices/${encodeURIComponent(match.id)}`,{headers});}if(!res.ok)throw Error(`API ${res.status}`);data=await res.json();psaCache.set(key,data);}if(selectedGrade!==key)return;msg.textContent='Valeurs des ventes (source PokeInvest) :';const vals=[['Raw',data.ungraded?.median_usd],...[7,8,9,10].map(g=>[`PSA ${g}`,(data.graded||[]).find(v=>v.grader==='PSA'&&String(v.grade)===String(g))?.median_usd])];for(const [label,value] of vals){const p=document.createElement('p');p.textContent=`${label} : ${Number.isFinite(value)?show(value,'$ US'):'Prix indisponible'}`;box.append(p);}const a=document.createElement('a');a.href=data.page_url||'https://www.pokeinvest.io';a.target='_blank';a.rel='noopener';a.textContent='Prices by PokeInvest';box.append(a);}catch(e){if(selectedGrade===key)msg.textContent='Prix indisponibles : '+e.message;}}
+async function showGrade(key) {
+  selectedGrade = key;
+  const r = refs.get(key), box = $('gradeDetail');
+  if (!r) return;
+  box.replaceChildren();
+  const h = document.createElement('h3'); h.textContent = `${r.name} (${r.id})`; box.append(h);
+  const msg = document.createElement('p'); msg.textContent = 'Chargement des prix…'; box.append(msg);
+  try {
+    const data = await loadPokeInvest(key);
+    if (selectedGrade !== key) return;
+    msg.textContent = 'Valeurs médianes des ventes (source PokeInvest) :';
+    const vals = [['RAW', data.ungraded?.median_usd],
+      ...[7,8,9,10].map(g => [`PSA ${g}`, (data.graded || []).find(v =>
+        v.grader === 'PSA' && String(v.grade) === String(g))?.median_usd])];
+    for (const [label, value] of vals) {
+      const p = document.createElement('p');
+      p.textContent = `${label} : ${Number.isFinite(value) ? show(value, '$ US') : 'Prix indisponible'}`;
+      box.append(p);
+    }
+    const a = document.createElement('a'); a.href = data.page_url || 'https://www.pokeinvest.io';
+    a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Source : PokeInvest'; box.append(a);
+  } catch (e) {
+    if (selectedGrade === key) msg.textContent = 'Prix indisponibles : ' + e.message;
+  }
+}
+
+
+/* ---------- Estimation indicative de l'état par photo ---------- */
+function previewGradePhoto(input, label) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const preview = $('gradePhotoPreview');
+  const old = preview.querySelector(`[data-photo="${label}"]`);
+  if (old) old.remove();
+  const figure = document.createElement('figure');
+  figure.dataset.photo = label;
+  const img = document.createElement('img');
+  img.alt = `Photo ${label}`;
+  img.src = URL.createObjectURL(file);
+  const cap = document.createElement('figcaption'); cap.textContent = label;
+  figure.append(img, cap); preview.append(figure);
+}
+$('gradeFront').onchange = () => previewGradePhoto($('gradeFront'), 'Devant');
+$('gradeBack').onchange = () => previewGradePhoto($('gradeBack'), 'Dos');
+
+async function photoMetrics(file) {
+  if (!file) return null;
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const c = canvas.getContext('2d', {willReadFrequently:true});
+  c.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  const {data, width, height} = c.getImageData(0,0,canvas.width,canvas.height);
+  let sum=0, sum2=0, lap=0, lap2=0, count=0;
+  const gray = new Float32Array(width*height);
+  for(let i=0,p=0;i<data.length;i+=4,p++){
+    const v=.299*data[i]+.587*data[i+1]+.114*data[i+2];
+    gray[p]=v; sum+=v; sum2+=v*v;
+  }
+  for(let y=1;y<height-1;y++) for(let x=1;x<width-1;x++){
+    const i=y*width+x;
+    const v=4*gray[i]-gray[i-1]-gray[i+1]-gray[i-width]-gray[i+width];
+    lap+=v; lap2+=v*v; count++;
+  }
+  const brightness=sum/(width*height);
+  const contrast=Math.sqrt(Math.max(0,sum2/(width*height)-brightness*brightness));
+  const sharpness=Math.max(0,lap2/count-(lap/count)**2);
+  return {width:bitmap.width,height:bitmap.height,brightness,contrast,sharpness};
+}
+$('estimateGrade').onclick = async () => {
+  const out = $('gradeEstimate');
+  const frontFile = $('gradeFront').files?.[0], backFile = $('gradeBack').files?.[0];
+  if (!frontFile) { out.textContent = 'Ajoutez au minimum une photo nette du devant de la carte.'; return; }
+  out.textContent = 'Analyse des photos…';
+  try {
+    const front = await photoMetrics(frontFile);
+    const back = backFile ? await photoMetrics(backFile) : null;
+    const photos = [front, back].filter(Boolean);
+    const sharp = photos.reduce((a,v)=>a+v.sharpness,0)/photos.length;
+    const bright = photos.reduce((a,v)=>a+v.brightness,0)/photos.length;
+    const contrast = photos.reduce((a,v)=>a+v.contrast,0)/photos.length;
+    // Ce score juge surtout la lisibilité de la photo. Il ne prétend pas détecter de façon fiable les défauts physiques.
+    const sharpScore = Math.max(0, Math.min(1, Math.log10(sharp+1)/3));
+    const lightScore = Math.max(0, 1-Math.abs(bright-145)/145);
+    const contrastScore = Math.max(0, Math.min(1, contrast/75));
+    const quality = Math.round((sharpScore*.5 + lightScore*.25 + contrastScore*.25)*100);
+    const estimated = Math.max(1, Math.min(10, Math.round(quality/10)));
+    const advice = [];
+    if (sharp < 80) advice.push('reprendre la photo plus nettement, sans bouger');
+    if (bright < 75 || bright > 220) advice.push('améliorer l’éclairage et éviter les reflets');
+    if (!back) advice.push('ajouter aussi une photo du dos');
+    out.innerHTML = `<div class="score">Qualité de la photo : ${quality}/100</div>
+      <p><b>Ce résultat n’est pas une note de gradation.</b></p>
+      <p>Résolution du devant : ${front.width} × ${front.height}px${back ? `<br>Dos : ${back.width} × ${back.height}px` : ''}</p>
+      <p>${advice.length ? 'Pour améliorer l’analyse : ' + advice.join(' ; ') + '.' : 'Les photos sont assez lisibles pour une inspection visuelle.'}</p>
+      <p><b>Important :</b> ce résultat mesure principalement la qualité visuelle des photos. Ce n’est pas une véritable note PSA et il ne peut pas confirmer le centrage, les micro-rayures, les coins ou les défauts cachés. Une estimation fiable de l’état nécessite une analyse visuelle détaillée des deux faces.</p>`;
+  } catch(e) {
+    out.textContent = 'Impossible d’analyser cette photo : ' + e.message;
+  }
+};
+
 function view(name) {
   $('stage').hidden = name !== 'scan';
   $('coll').hidden = name !== 'coll';
@@ -695,7 +892,7 @@ async function startCamera() {
   }
 }
 function stopScan() {
-  scanning = false; shown = []; tracks = []; candidates = [];
+  scanning = false; shown = []; tracks = []; candidates = []; lastDetectedKey = ''; $('detected').hidden = true;
   ctx.clearRect(0, 0, overlay.width, overlay.height);
   $('start').textContent = '▶ Commencer le scan';
 }
