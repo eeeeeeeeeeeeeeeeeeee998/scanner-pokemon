@@ -76,7 +76,7 @@ nav button{flex:1;min-width:0;padding:10px 5px;font-size:14px}
 </div>
 <section id="gradeSection" hidden style="padding:0 16px 24px">
   <h2>🏅 Gradation et prix PSA</h2>
-  <p>Recherchez une carte pour comparer ses prix PSA 8, 9 et 10. Cette section est indépendante du scanner.</p>
+  <p>Recherchez une carte pour comparer son prix brut et ses prix PSA 7, 8, 9 et 10. Cette section est indépendante du scanner.</p>
   <label for="gradeSearch">Nom ou numéro de la carte</label>
   <input id="gradeSearch" placeholder="Ex. Dracaufeu, Charizard, swsh7-215" style="width:100%;max-width:520px">
   <div id="gradeResults"></div>
@@ -454,14 +454,16 @@ async function openCard(key, alts) {
     trend = `<p>Tendance 7 jours contre 30 jours : <b>${p >= 0 ? '+' : ''}${p.toFixed(0)} %</b></p>`;
   }
   const q = encodeURIComponent(`pokemon ${r.name} ${d?.localId ?? ''} ${d?.set?.name ?? ''}`);
-  panel.innerHTML = `<button id="close">Fermer</button> <button id="keep">+ Ma collection</button><img src="${esc(r.image)}/low.webp" alt="">
+  panel.innerHTML = `<button id="close">Fermer</button> <button id="keep">+ Ma collection</button> <button id="seeGrades">🏅 Voir PSA 7 à 10</button><img src="${esc(r.image)}/low.webp" alt="">
     <h2>${esc(r.name)}</h2><p>${esc(d?.set?.name)} #${esc(d?.localId)} · ${esc(d?.rarity)}</p>
+    <h3>Prix brut (non gradé)</h3><p><b>${label(d)}</b> <small>Valeur indicative selon la variante disponible.</small></p>
     ${trend}${tp}${rows('Cardmarket (Europe)', cm, '€')}
     ${tp || cm ? '' : '<p>Aucun prix disponible pour cette carte.</p>'}
     <p><a target="_blank" rel="noopener" href="https://www.ebay.ca/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1">Voir les dernières ventes sur eBay</a></p>
     ${alts.length ? '<p>Mauvaise carte ?</p>' : ''}<div id="alts"></div>`;
   $('close').onclick = () => panel.hidden = true;
   $('keep').onclick = () => { addToColl(key); $('keep').textContent = 'Ajoutée ✓'; };
+  $('seeGrades').onclick = () => { view('grade'); showGrade(key); };
   alts.forEach(k => {
     const b = document.createElement('button');
     b.className = 'alt'; b.textContent = `${refs.get(k).name} (${refs.get(k).id})`;
@@ -758,7 +760,10 @@ async function showGrade(key){
     }
     if(selectedGradeKey!==key)return;
     msg.textContent='Prix des ventes gradées (source PokeInvest) :';
-    for(const grade of [8,9,10]){
+    const raw=document.createElement('p');
+    raw.textContent=`Prix brut (raw) : ${Number.isFinite(data.ungraded?.median_usd)?show(data.ungraded.median_usd,'$ US'):'Prix non disponible'}`;
+    box.append(raw);
+    for(const grade of [7,8,9,10]){
       const v=(data.graded||[]).find(x=>x.grader==='PSA'&&String(x.grade)===String(grade));
       const line=document.createElement('p');
       line.textContent=`PSA ${grade} : ${v&&Number.isFinite(v.median_usd)?show(v.median_usd,'$ US'):'Prix non disponible'}${v?.sales!=null?' · '+v.sales+' vente(s)':''}`;
@@ -776,7 +781,7 @@ function view(name) {
   $('showColl').textContent = name === 'coll' ? '📷 Retour au scan' : '📚 Ma collection';
   $('showSet').textContent = name === 'set' ? '📷 Retour au scan' : '⚙️ Réglages';
   $('showGrade').textContent = name === 'grade' ? '📷 Retour au scan' : '🏅 Gradation';
-  if (name === 'coll') { render(); refreshAll(); }
+  if (name === 'coll') { render(); }
 }
 $('showColl').onclick = () => view($('coll').hidden ? 'coll' : 'scan');
 $('showSet').onclick = () => view($('settings').hidden ? 'set' : 'scan');
@@ -805,16 +810,21 @@ $('file').onchange = async e => {
 };
 
 overlay.addEventListener('click', e => {
-  const b = overlay.getBoundingClientRect();
-  const x = (e.clientX - b.left) * overlay.width / b.width, y = (e.clientY - b.top) * overlay.height / b.height;
-  const hit = shown.find(({tag}) => x >= tag.x && x <= tag.x + tag.width && y >= tag.y && y <= tag.y + 64)
-    || shown.find(({q}) => q.every((p, i) => {
-    const n = q[(i + 1) % 4];
-    return (n.x - p.x) * (y - p.y) - (n.y - p.y) * (x - p.x) >= 0;
-  }));
-  if (hit) openCard(hit.key, hit.alts);
+  const b=overlay.getBoundingClientRect();
+  const x=(e.clientX-b.left)*overlay.width/b.width;
+  const y=(e.clientY-b.top)*overlay.height/b.height;
+  const inside=q=>{
+    let hit=false;
+    for(let i=0,j=q.length-1;i<q.length;j=i++){
+      const a=q[i],c=q[j];
+      if(((a.y>y)!==(c.y>y)) && x<(c.x-a.x)*(y-a.y)/(c.y-a.y)+a.x)hit=!hit;
+    }
+    return hit;
+  };
+  const hit=shown.find(t=>t.tag&&x>=t.tag.x&&x<=t.tag.x+t.tag.width&&y>=t.tag.y&&y<=t.tag.y+64)
+    ||shown.find(t=>inside(t.q));
+  if(hit)openCard(hit.key,hit.alts||[]);
 });
-
 async function startCamera() {
   try {
     video.srcObject = await navigator.mediaDevices.getUserMedia(
