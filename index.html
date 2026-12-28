@@ -201,15 +201,14 @@ function findQuads() {
   const kernel = cv.Mat.ones(3, 3, cv.CV_8U), contours = new cv.MatVector(), hier = new cv.Mat();
   cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
   cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
-  cv.Canny(gray, edges, 18, 65);
+  cv.Canny(gray, edges, 40, 120);
   cv.dilate(edges, edges, kernel);
-  cv.morphologyEx(edges, edges, cv.MORPH_CLOSE, kernel);
   cv.findContours(edges, contours, hier, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
   const quads = [];
   for (let i = 0; i < contours.size(); i++) {
     const c = contours.get(i), a = new cv.Mat();
-    cv.approxPolyDP(c, a, 0.025 * cv.arcLength(c, true), true);
-    if (a.rows === 4 && cv.isContourConvex(a) && cv.contourArea(a) > frame.width * frame.height * 0.006) {
+    cv.approxPolyDP(c, a, 0.03 * cv.arcLength(c, true), true);
+    if (a.rows === 4 && cv.isContourConvex(a) && cv.contourArea(a) > frame.width * frame.height * 0.02) {
       const d = a.data32S;
       quads.push(order([0, 1, 2, 3].map(k => ({x: d[k * 2], y: d[k * 2 + 1]}))));
     }
@@ -225,7 +224,7 @@ function cardsOnly(quads) {
   const center = q => ({x: (q[0].x + q[2].x) / 2, y: (q[0].y + q[2].y) / 2});
   const kept = [];
   quads.map(q => ({q, w: len(q[0], q[1]), h: len(q[1], q[2])}))
-    .filter(c => c.w / c.h > 0.48 && c.w / c.h < 1.05)
+    .filter(c => c.w / c.h > 0.55 && c.w / c.h < 0.9)
     .sort((a, b) => b.w * b.h - a.w * a.h)
     .forEach(c => { if (!kept.some(k => len(center(k.q), center(c.q)) < k.w / 2)) kept.push(c); });
   return kept.map(c => c.q);
