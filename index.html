@@ -348,26 +348,49 @@ function track(found) {
 }
 function drawCard(t) {
   const {q, key} = t;
-  const lines = [refs.get(key)?.name ?? '', label(fetchCard(key).data)];
-  ctx.strokeStyle = '#3f6'; ctx.lineWidth = 4;
-  ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
-  ctx.closePath(); ctx.stroke();
-  if (false) {
-    const x = Math.min(...q.map(p => p.x)), w = Math.max(...q.map(p => p.x)) - x, y = Math.max(...q.map(p => p.y)) - 56;
-    ctx.fillStyle = '#000d'; ctx.fillRect(x, y, w, 56);
-    ctx.fillStyle = '#3f6'; ctx.textAlign = 'center';
-    ctx.font = '18px system-ui'; ctx.fillText(lines[0], x + w / 2, y + 20, w - 6);
-    ctx.font = 'bold 26px system-ui'; ctx.fillText(lines[1], x + w / 2, y + 48, w - 6);
-    ctx.textAlign = 'left';
-    t.tag = {x, y, width: w};
-    return;
-  }
-  ctx.font = 'bold 26px system-ui';
-  const width = Math.max(...lines.map(l => ctx.measureText(l).width)) + 16;
-  const x = Math.max(0, Math.min(Math.min(...q.map(p => p.x)), overlay.width - width));
-  const y = Math.max(0, Math.min(...q.map(p => p.y)) - 68);
-  ctx.fillStyle = '#000c'; ctx.fillRect(x, y, width, 64);
-  ctx.fillStyle = '#3f6'; lines.forEach((l, i) => ctx.fillText(l, x + 8, y + 26 + i * 30));
+  const entry = fetchCard(key);
+  // Le prix est récupéré de façon asynchrone. Les prochains cycles du scan
+  // réaffichent automatiquement la valeur dès que la fiche est chargée.
+  const p = entry.data ? priceOf(entry.data) : null;
+  const priceText = p ? show(p.v, p.cur) : (entry.data ? 'Prix non disponible' : 'Chargement du prix…');
+  const name = refs.get(key)?.name ?? 'Carte détectée';
+
+  // Contour vert autour de la carte.
+  ctx.save();
+  ctx.strokeStyle = '#39ff70';
+  ctx.lineWidth = 5;
+  ctx.shadowColor = '#39ff70';
+  ctx.shadowBlur = 8;
+  ctx.beginPath();
+  q.forEach((point, i) => i ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y));
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+
+  // Petite étiquette au-dessus de la carte : nom + prix.
+  ctx.save();
+  ctx.font = 'bold 16px system-ui';
+  const nameWidth = ctx.measureText(name).width;
+  ctx.font = 'bold 20px system-ui';
+  const priceWidth = ctx.measureText(priceText).width;
+  const width = Math.min(overlay.width, Math.max(150, Math.max(nameWidth, priceWidth) + 22));
+  const cardLeft = Math.min(...q.map(point => point.x));
+  const x = Math.max(0, Math.min(cardLeft, overlay.width - width));
+  const y = Math.max(2, Math.min(...q.map(point => point.y)) - 58);
+  ctx.fillStyle = '#071522ee';
+  ctx.strokeStyle = '#ffcb05';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, 54, 8);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 15px system-ui';
+  ctx.fillText(name, x + 9, y + 19, width - 18);
+  ctx.fillStyle = '#ffdf45';
+  ctx.font = 'bold 20px system-ui';
+  ctx.fillText(priceText, x + 9, y + 43, width - 18);
+  ctx.restore();
   t.tag = {x, y, width};
 }
 
