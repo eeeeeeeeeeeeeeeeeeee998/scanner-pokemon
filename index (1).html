@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Scanner Pokémon</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111;color:#eee;font:16px system-ui,sans-serif}
+header{padding:10px 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+select,input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #444;background:#222;color:#eee}
+button{background:#e3350d;border:0;font-weight:600}
+#start{flex:1}
+#status{padding:4px 16px;color:#aaa;font-size:14px}
+#stage{position:relative}
+video,#overlay{width:100%;display:block}
+#overlay{position:absolute;inset:0;height:100%}
+#panel{position:fixed;left:0;right:0;bottom:0;max-height:75vh;overflow:auto;background:#1c1c1c;border-radius:16px 16px 0 0;padding:16px;z-index:5}
+#panel img{width:100px;float:right;margin-left:12px}
+table{width:100%;border-collapse:collapse;margin:8px 0}
+td{padding:5px 0;border-bottom:1px solid #333}
+td+td{text-align:right}
+a{color:#7ab8ff}
+#coll{padding:0 16px 24px}
+.item{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid #333;align-items:center}
+.item img{width:50px}
+.item div{flex:1;min-width:0}
+.item input{width:70px;padding:6px}
+.up{color:#3f6}.down{color:#f66}
+.alt{background:#333;margin:4px 4px 0 0;font-size:14px}
+body{background:linear-gradient(180deg,#123a6b,#0a1f3d) fixed;color:#f2f7ff}
+select,input{background:#fff;color:#0a1f3d;border:2px solid #8fc2ff}
+button{background:#ffcb05;color:#0a1f3d;border:2px solid #fff;border-radius:12px;padding:12px 16px;font-weight:700;box-shadow:0 4px 0 #b58900;cursor:pointer}
+button:active{transform:translateY(3px);box-shadow:0 1px 0 #b58900}
+button:disabled{opacity:.45;box-shadow:none}
+#refresh{display:block;width:calc(100% - 32px);margin:4px 16px 8px;font-size:18px}
+#panel{background:#10315c}
+.item,td{border-color:#3b6aa8}
+#status,small{color:#c4dbf7}
+.alt{background:#fff;font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <select id="lang"><option value="en">Cartes EN</option><option value="fr">Cartes FR</option></select>
+  <button id="start" disabled>Démarrer la caméra</button>
+  <button id="showColl">Ma collection</button>
+</header>
+<button id="refresh">🔄 Actualiser les prix</button>
+<div id="status">Chargement…</div>
+<div id="stage"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+<div id="coll" hidden>
+  <h2>Ma collection</h2>
+  <p id="total"></p>
+  <input id="search" placeholder="Ajouter par nom">
+  <div id="results"></div>
+  <div id="items"></div>
+  <p><button id="export">Sauvegarder</button> <button id="import">Restaurer</button></p>
+  <input type="file" id="file" accept=".json" hidden>
+</div>
+<div id="panel" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js" async></script>
+<script>
+const API = 'https://api.tcgdex.net/v2/';
+const W = 245, H = 337;          // taille normalisée d'une carte
+const MAX_DIST = 210;            // seuil de reconnaissance (sur 768 bits) : à ajuster
+const $ = id => document.getElementById(id);
+const video = $('video'), overlay = $('overlay'), ctx = overlay.getContext('2d');
+const frame = document.createElement('canvas');
+const refs = new Map();          // clé -> {id, lang, name, image, hash}
+const prices = new Map();        // clé -> fiche complète
+let shown = [];
+
+const status = t => $('status').textContent = t;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const getJSON = async url => { const r = await fetch(url, {cache: 'no-cache'}); if (!r.ok) throw new Error(r.status); return r.json(); };
+
+/* ---------- Empreinte visuelle (même calcul que dans cartes.yml) ---------- */
+const norm = document.createElement('canvas');
+norm.width = W; norm.height = H;
+const nctx = norm.getContext('2d', {willReadFrequently: true});
+function hashOf(source) {
+  nctx.drawImage(source, 0, 0, W, H);
+  const d = nctx.getImageData(0, 0, W, H).data;
+  const cells = [];
+  for (let y = 0; y < 16; y++)
+    for (let x = 0; x < 17; x++) {
+      const x0 = Math.floor(x * W / 17), x1 = Math.floor((x + 1) * W / 17);
+      const y0 = Math.floor(y * H / 16), y1 = Math.floor((y + 1) * H / 16);
+      const sum = [0, 0, 0];
+      for (let j = y0; j < y1; j++)
+        for (let i = x0; i < x1; i++)
+          for (let c = 0; c < 3; c++) sum[c] += d[(j * W + i) * 4 + c];
+      cells.push(sum.map(v => v / ((x1 - x0) * (y1 - y0))));
+    }
+  const out = new Uint32Array(24);
+  let n = 0;
+  for (let c = 0; c < 3; c++)
+    for (let y = 0; y < 16; y++)
+      for (let x = 0; x < 16; x++, n++)
+        if (cells[y * 17 + x][c] > cells[y * 17 + x + 1][c]) out[n >>> 5] |= 1 << (n & 31);
+  return out;
+}
+function distance(a, b) {
+  let n = 0;
+  for (let i = 0; i < 24; i++) {
+    let x = a[i] ^ b[i];
+    x -= (x >>> 1) & 0x55555555;
+    x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+    n += Math.imul((x + (x >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+  }
+  return n;
+}
+
+/* ---------- Index des cartes ---------- */
+async function loadIndex() {
+  const lang = $('lang').value;
+  $('start').disabled = !refs.size;
+  status('Chargement de la liste des cartes…');
+  try {
+    const list = await getJSON(`cartes-${lang}.json`);
+    if ($('lang').value !== lang) return;
+    refs.clear(); prices.clear();
+    for (const [id, name, image, h] of list) {
+      const bytes = Uint8Array.from(atob(h), c => c.charCodeAt(0));
+      refs.set(lang + ':' + id, {id, lang, name, image, hash: new Uint32Array(bytes.buffer)});
+    }
+    $('start').disabled = !refs.size;
+    status(`Prêt : ${refs.size} cartes reconnaissables.`);
+  } catch {
+    status("Liste des cartes absente. Lancez l'action « Cartes » dans GitHub, puis rechargez la page.");
+  }
+}
+
+/* ---------- Détection ---------- */
+async function waitCV() {
+  for (let i = 0; i < 300; i++) {
+    if (window.cv instanceof Promise) window.cv = await window.cv;
+    if (window.cv && window.cv.Mat) return;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error('OpenCV');
+}
+
+function order(p) { // haut-gauche, haut-droit, bas-droit, bas-gauche
+  const c = {x: p.reduce((s, q) => s + q.x, 0) / 4, y: p.reduce((s, q) => s + q.y, 0) / 4};
+  p.sort((a, b) => Math.atan2(a.y - c.y, a.x - c.x) - Math.atan2(b.y - c.y, b.x - c.x));
+  const len = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  if (len(p[0], p[1]) > len(p[1], p[2])) p.push(p.shift()); // carte couchée
+  return p;
+}
+
+function findQuads() {
+  const src = cv.imread(frame), gray = new cv.Mat(), edges = new cv.Mat();
+  const kernel = cv.Mat.ones(3, 3, cv.CV_8U), contours = new cv.MatVector(), hier = new cv.Mat();
+  cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+  cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
+  cv.Canny(gray, edges, 40, 120);
+  cv.dilate(edges, edges, kernel);
+  cv.findContours(edges, contours, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+  const quads = [];
+  for (let i = 0; i < contours.size(); i++) {
+    const c = contours.get(i), a = new cv.Mat();
+    cv.approxPolyDP(c, a, 0.03 * cv.arcLength(c, true), true);
+    if (a.rows === 4 && cv.isContourConvex(a) && cv.contourArea(a) > frame.width * frame.height * 0.02) {
+      const d = a.data32S;
+      quads.push(order([0, 1, 2, 3].map(k => ({x: d[k * 2], y: d[k * 2 + 1]}))));
+    }
+    c.delete(); a.delete();
+  }
+  [gray, edges, kernel, contours, hier].forEach(m => m.delete());
+  return {src, quads};
+}
+
+const warped = document.createElement('canvas');
+const flipped = document.createElement('canvas');
+flipped.width = W; flipped.height = H;
+function identify(src, q) {
+  const from = cv.matFromArray(4, 1, cv.CV_32FC2, q.flatMap(p => [p.x, p.y]));
+  const to = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, W, 0, W, H, 0, H]);
+  const M = cv.getPerspectiveTransform(from, to), out = new cv.Mat();
+  cv.warpPerspective(src, out, M, new cv.Size(W, H));
+  cv.imshow(warped, out);
+  [from, to, M, out].forEach(m => m.delete());
+  const f = flipped.getContext('2d');
+  f.setTransform(-1, 0, 0, -1, W, H); f.drawImage(warped, 0, 0);
+  const hashes = [hashOf(warped), hashOf(flipped)];
+  return [...refs].map(([key, r]) => [key, Math.min(...hashes.map(h => distance(h, r.hash)))])
+    .sort((a, b) => a[1] - b[1]).slice(0, 4);
+}
+
+/* ---------- Prix ---------- */
+function fetchCard(key) {
+  if (!prices.has(key)) {
+    const r = refs.get(key);
+    const entry = {data: null};
+    entry.promise = getJSON(`${API}${r.lang}/cards/${encodeURIComponent(r.id)}`)
+      .then(d => entry.data = d)
+      .catch(() => { prices.delete(key); return null; });
+    prices.set(key, entry);
+  }
+  return prices.get(key);
+}
+function priceOf(d) {
+  const tp = d?.pricing?.tcgplayer || {};
+  for (const v of ['normal', 'holofoil', 'reverse-holofoil'])
+    if (tp[v]?.marketPrice != null) return {v: tp[v].marketPrice, cur: '$ US'};
+  const cm = d?.pricing?.cardmarket;
+  const n = cm?.trend ?? cm?.avg30;
+  return n != null ? {v: n, cur: '€'} : null;
+}
+function label(d) {
+  if (!d) return '…';
+  const p = priceOf(d);
+  return p ? p.v.toFixed(2) + ' ' + p.cur : 'prix n/d';
+}
+
+function drawCard(src, q) {
+  const best = identify(src, q);
+  if (!best.length || best[0][1] > MAX_DIST) return false;
+  const key = best[0][0];
+  const lines = [refs.get(key).name, label(fetchCard(key).data)];
+  ctx.strokeStyle = '#3f6'; ctx.lineWidth = 4;
+  ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.closePath(); ctx.stroke();
+  ctx.font = 'bold 26px system-ui';
+  const width = Math.max(...lines.map(t => ctx.measureText(t).width)) + 16;
+  const x = Math.max(0, Math.min(Math.min(...q.map(p => p.x)), overlay.width - width));
+  const y = Math.max(0, Math.min(...q.map(p => p.y)) - 68);
+  ctx.fillStyle = '#000c'; ctx.fillRect(x, y, width, 64);
+  ctx.fillStyle = '#3f6'; lines.forEach((t, i) => ctx.fillText(t, x + 8, y + 26 + i * 30));
+  shown.push({q, key, alts: best.slice(1).map(b => b[0])});
+  return true;
+}
+
+function scan() {
+  if (video.videoWidth && $('panel').hidden && $('coll').hidden) {
+    const s = Math.min(1, 960 / video.videoWidth);
+    frame.width = overlay.width = video.videoWidth * s;
+    frame.height = overlay.height = video.videoHeight * s;
+    frame.getContext('2d', {willReadFrequently: true}).drawImage(video, 0, 0, frame.width, frame.height);
+    try {
+      const {src, quads} = findQuads();
+      shown = [];
+      for (const q of quads.slice(0, 9)) drawCard(src, q);
+      if (!shown.length) { // aucune carte trouvée seule : on lit le cadre guide
+        const h = Math.min(frame.height * 0.7, frame.width * 0.8 * H / W), w = h * W / H;
+        const x = (frame.width - w) / 2, y = (frame.height - h) / 2;
+        const guide = [{x, y}, {x: x + w, y}, {x: x + w, y: y + h}, {x, y: y + h}];
+        if (!drawCard(src, guide)) {
+          ctx.setLineDash([14, 10]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+          ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
+        }
+      }
+      src.delete();
+    } catch (e) { console.error(e); status('Erreur de lecture : ' + e.message); }
+  }
+  setTimeout(scan, 250);
+}
+
+/* ---------- Fiche détaillée ---------- */
+async function openCard(key, alts) {
+  const panel = $('panel'), r = refs.get(key);
+  panel.hidden = false;
+  panel.innerHTML = 'Chargement…';
+  const d = await fetchCard(key).promise;
+  const rows = (title, obj, unit) => {
+    const lines = Object.entries(obj || {}).filter(([k, v]) => typeof v === 'number' && !/^id|productid/i.test(k));
+    return lines.length ? `<h3>${title}</h3><table>${lines.map(([k, v]) =>
+      `<tr><td>${esc(k)}</td><td>${v.toFixed(2)} ${unit}</td></tr>`).join('')}</table>` : '';
+  };
+  const tp = Object.entries(d?.pricing?.tcgplayer || {}).filter(([, v]) => v && typeof v === 'object')
+    .map(([variant, v]) => rows('TCGplayer, ' + esc(variant), v, '$ US')).join('');
+  const cm = d?.pricing?.cardmarket;
+  let trend = '';
+  if (cm?.avg7 && cm?.avg30) {
+    const p = (cm.avg7 / cm.avg30 - 1) * 100;
+    trend = `<p>Tendance 7 jours contre 30 jours : <b>${p >= 0 ? '+' : ''}${p.toFixed(0)} %</b></p>`;
+  }
+  const q = encodeURIComponent(`pokemon ${r.name} ${d?.localId ?? ''} ${d?.set?.name ?? ''}`);
+  panel.innerHTML = `<button id="close">Fermer</button> <button id="keep">+ Ma collection</button><img src="${esc(r.image)}/low.webp" alt="">
+    <h2>${esc(r.name)}</h2><p>${esc(d?.set?.name)} #${esc(d?.localId)} · ${esc(d?.rarity)}</p>
+    ${trend}${tp}${rows('Cardmarket (Europe)', cm, '€')}
+    ${tp || cm ? '' : '<p>Aucun prix disponible pour cette carte.</p>'}
+    <p><a target="_blank" rel="noopener" href="https://www.ebay.ca/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1">Voir les dernières ventes sur eBay</a></p>
+    ${alts.length ? '<p>Mauvaise carte ?</p>' : ''}<div id="alts"></div>`;
+  $('close').onclick = () => panel.hidden = true;
+  $('keep').onclick = () => { addToColl(key); $('keep').textContent = 'Ajoutée ✓'; };
+  alts.forEach(k => {
+    const b = document.createElement('button');
+    b.className = 'alt'; b.textContent = `${refs.get(k).name} (${refs.get(k).id})`;
+    b.onclick = () => openCard(k, [key, ...alts.filter(a => a !== k)]);
+    $('alts').append(b);
+  });
+}
+
+/* ---------- Collection et suivi ---------- */
+let coll = {};
+try { coll = JSON.parse(localStorage.getItem('collection')) || {}; } catch {}
+const save = () => { try { localStorage.setItem('collection', JSON.stringify(coll)); } catch { status('Sauvegarde impossible sur ce navigateur.'); } };
+const today = () => new Date().toLocaleDateString('en-CA');
+
+function addToColl(key) {
+  if (coll[key]) coll[key].qty++;
+  else {
+    const r = refs.get(key);
+    coll[key] = {id: r.id, lang: r.lang, name: r.name, image: r.image, qty: 1, paid: null, history: []};
+  }
+  save(); render(); update(key);
+}
+async function update(key) {
+  const c = coll[key];
+  try {
+    const d = await getJSON(`${API}${c.lang}/cards/${encodeURIComponent(c.id)}`);
+    const p = priceOf(d);
+    if (!p || !coll[key]) return false;
+    const h = c.history.filter(x => x.d !== today() && x.cur === p.cur);
+    h.push({d: today(), v: p.v, cur: p.cur});
+    c.history = h.slice(-365);
+    save(); render();
+    return true;
+  } catch { return false; }
+}
+async function refreshAll() {
+  const keys = Object.keys(coll);
+  $('refresh').disabled = true;
+  status('Actualisation…');
+  prices.clear(); // le scan redemandera les prix
+  let ok = 0;
+  for (let i = 0; i < keys.length; i += 5) ok += (await Promise.all(keys.slice(i, i + 5).map(update))).filter(Boolean).length;
+  const time = new Date().toLocaleTimeString('fr-CA', {hour: '2-digit', minute: '2-digit'});
+  status(`Prix actualisés à ${time}.` + (ok < keys.length ? ` ${keys.length - ok} carte(s) de la collection sans nouveau prix.` : ''));
+  $('refresh').disabled = false;
+}
+function spark(h) {
+  if (h.length < 2) return '';
+  const v = h.map(x => x.v), min = Math.min(...v), range = Math.max(...v) - min || 1;
+  const pts = v.map((y, i) => `${i * 100 / (v.length - 1)},${22 - (y - min) * 20 / range}`).join(' ');
+  return `<svg width="100" height="24"><polyline points="${pts}" fill="none" stroke="#7ab8ff" stroke-width="2"/></svg>`;
+}
+function render() {
+  if (document.activeElement?.closest?.('#items')) return; // ne pas effacer une saisie en cours
+  const totals = {};
+  $('items').innerHTML = Object.entries(coll).map(([key, c]) => {
+    const last = c.history.at(-1), first = c.history[0];
+    if (last) {
+      const t = totals[last.cur] ||= {value: 0, gain: 0};
+      t.value += last.v * c.qty;
+      if (c.paid != null) t.gain += (last.v - c.paid) * c.qty;
+    }
+    const diff = last && first ? last.v - first.v : 0;
+    return `<div class="item" data-key="${esc(key)}"><img src="${esc(c.image)}/low.webp" alt="">
+      <div><b>${esc(c.name)}</b> <small>${esc(c.id)}</small><br>
+      ${last ? `${last.v.toFixed(2)} ${last.cur} <span class="${diff < 0 ? 'down' : 'up'}">${diff >= 0 ? '+' : ''}${diff.toFixed(2)}</span>` : 'prix en attente'}<br>
+      ${spark(c.history)}<br>
+      Qté <input type="number" min="0" data-f="qty" value="${Number(c.qty)}">
+      Payé <input type="number" min="0" step="0.01" data-f="paid" value="${c.paid == null ? '' : Number(c.paid)}"></div></div>`;
+  }).join('') || '<p>Aucune carte pour le moment.</p>';
+  $('total').innerHTML = Object.entries(totals).map(([cur, t]) =>
+    `Valeur : <b>${t.value.toFixed(2)} ${esc(cur)}</b> · gain sur le prix payé : ${t.gain.toFixed(2)} ${esc(cur)}`).join('<br>');
+}
+$('items').onchange = e => {
+  const key = e.target.closest('.item').dataset.key, f = e.target.dataset.f;
+  const n = e.target.value === '' ? null : Math.max(0, Number(e.target.value));
+  if (f === 'qty' && n === 0) delete coll[key];
+  else coll[key][f] = f === 'qty' ? Math.round(n || 1) : n;
+  save(); e.target.blur(); render();
+};
+$('search').oninput = () => {
+  const q = $('search').value.trim().toLowerCase();
+  $('results').innerHTML = '';
+  if (q.length < 3) return;
+  [...refs].filter(([, r]) => (r.name + ' ' + r.id).toLowerCase().includes(q)).slice(0, 20).forEach(([key, r]) => {
+    const b = document.createElement('button');
+    b.className = 'alt'; b.textContent = `+ ${r.name} (${r.id})`;
+    b.onclick = () => addToColl(key);
+    $('results').append(b);
+  });
+};
+$('showColl').onclick = () => {
+  const open = $('coll').hidden;
+  $('coll').hidden = !open; $('stage').hidden = open;
+  $('showColl').textContent = open ? 'Retour au scan' : 'Ma collection';
+  if (open) render();
+};
+$('refresh').onclick = refreshAll;
+$('export').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(coll)], {type: 'application/json'}));
+  a.download = 'ma-collection.json'; a.click();
+};
+$('import').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  try {
+    const data = JSON.parse(await e.target.files[0].text());
+    if (!Object.values(data).every(c => c.id && c.name && Array.isArray(c.history) &&
+        c.history.every(h => Number.isFinite(h.v) && ['$ US', '€'].includes(h.cur)))) throw 0;
+    coll = data; save(); render();
+  } catch { alert('Fichier non valide.'); }
+};
+
+overlay.addEventListener('click', e => {
+  const b = overlay.getBoundingClientRect();
+  const x = (e.clientX - b.left) * overlay.width / b.width, y = (e.clientY - b.top) * overlay.height / b.height;
+  const hit = shown.find(({q}) => q.every((p, i) => {
+    const n = q[(i + 1) % 4];
+    return (n.x - p.x) * (y - p.y) - (n.y - p.y) * (x - p.x) >= 0;
+  }));
+  if (hit) openCard(hit.key, hit.alts);
+});
+
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  try {
+    status('Préparation…');
+    await waitCV();
+    video.srcObject = await navigator.mediaDevices.getUserMedia(
+      {video: {facingMode: 'environment', width: {ideal: 1280}}, audio: false});
+    await video.play();
+    status('Placez la carte dans le cadre, sur un fond uni. Touchez-la pour les détails.');
+    scan();
+  } catch (e) {
+    $('start').disabled = false;
+    status(e.message === 'OpenCV' ? 'Le module de détection ne charge pas.' : 'Caméra inaccessible : autorisez-la et ouvrez le site en https.');
+  }
+};
+$('lang').onchange = loadIndex;
+loadIndex();
+</script>
+</body>
+</html>
