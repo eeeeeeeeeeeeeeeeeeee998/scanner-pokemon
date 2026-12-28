@@ -104,9 +104,10 @@ nav button{padding:12px 4px;font-size:14px}
   <label>Monnaie <select id="currency"><option value="CAD">Dollar canadien</option><option value="USD">Dollar américain</option><option value="EUR">Euro</option></select></label>
   <label>Carte coûteuse à partir de <input type="number" id="min" min="0" step="1" style="width:90px"> (dans votre monnaie)</label>
   <label><input type="checkbox" id="vibrate"> Vibrer quand une carte est reconnue</label>
+  <label>Sévérité de la reconnaissance <select id="strict"><option value="0">Normale</option><option value="1">Stricte</option><option value="2">Très stricte</option></select></label>
   <p><button id="test">🔧 Tester les prix</button></p>
   <pre id="report"></pre>
-  <p>Version 13</p>
+  <p>Version 14</p>
   <p>Ma collection : <button id="export">Sauvegarder</button> <button id="import">Restaurer</button></p>
   <input type="file" id="file" accept=".json" hidden>
 </div>
@@ -116,7 +117,9 @@ nav button{padding:12px 4px;font-size:14px}
 <script>
 const API = 'https://api.tcgdex.net/v2/';
 const W = 245, H = 337;          // taille normalisée d'une carte
-const SURE = 250, MAYBE = 310, MARGIN = 14; // seuils de reconnaissance (sur 768 bits)
+// seuils [sûr, possible, avance sur les autres noms], sur 768 bits : plus bas = plus sévère
+const LEVELS = [[250, 300, 14], [225, 275, 20], [200, 245, 28]];
+const MAYBE = 310; // suggestions à confirmer (ajout par photo)
 const $ = id => document.getElementById(id);
 const video = $('video'), overlay = $('overlay'), ctx = overlay.getContext('2d');
 const frame = document.createElement('canvas');
@@ -125,7 +128,7 @@ const prices = new Map();        // clé -> fiche complète
 let shown = [], scanning = false;
 
 /* ---------- Réglages et monnaie ---------- */
-const settings = {lang: 'fr', currency: 'CAD', min: 10, vibrate: true};
+const settings = {lang: 'fr', currency: 'CAD', min: 10, strict: 1, vibrate: true};
 let rates = {USD: 1};
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem('settings')));
@@ -326,6 +329,15 @@ function label(d) {
 }
 
 let clue = null; // meilleure piste de l'image en cours
+function hasDetail(q) {
+  const x = Math.max(0, Math.round(q[0].x)), y = Math.max(0, Math.round(q[0].y));
+  const w = Math.min(frame.width - x, Math.round(q[2].x - q[0].x)), h = Math.min(frame.height - y, Math.round(q[2].y - q[0].y));
+  if (w < 10 || h < 10) return true;
+  const d = frame.getContext('2d').getImageData(x, y, w, h).data;
+  let n = 0, sum = 0, sum2 = 0;
+  for (let i = 0; i < d.length; i += 64) { const v = (d[i] + d[i + 1] + d[i + 2]) / 3; n++; sum += v; sum2 += v * v; }
+  return Math.sqrt(Math.max(0, sum2 / n - (sum / n) ** 2)) > 18;
+}
 function recognize(src, q, variants = [q]) {
   const best = identify(src, variants);
   if (!best.length) return null;
@@ -333,12 +345,28 @@ function recognize(src, q, variants = [q]) {
   if (!clue || d < clue.d) clue = {name: refs.get(first).name, d};
   // sûr, ou moins sûr mais nettement devant toute carte d'un autre nom
   const other = best.find(([k]) => refs.get(k).name !== refs.get(first).name);
-  if (d > SURE && !(d <= MAYBE && (!other || other[1] - d >= MARGIN))) return null;
+  const [sure, possible, margin] = LEVELS[settings.strict] || LEVELS[1];
+  const lead = other ? other[1] - d : margin;
+  if (!(d <= sure && lead >= margin / 2) && !(d <= possible && lead >= margin)) return null;
   return {q, key: first, alts: best.slice(1).map(b => b[0])};
 }
 
 // une étiquette par carte, gardée un court instant pour éviter le clignotement
-let tracks = [];
+let tracks = [], pending = [];
+const center = q => ({x: (q[0].x + q[2].x) / 2, y: (q[0].y + q[2].y) / 2});
+const near = (a, b) => Math.hypot(center(a).x - center(b).x, center(a).y - center(b).y) < Math.abs(a[1].x - a[0].x) / 2;
+function confirm2(found) {
+  const now = Date.now(), good = [];
+  pending = pending.filter(p => now - p.at < 5000);
+  for (const f of found) {
+    const seen = pending.some(p => p.key === f.key && near(p.q, f.q));
+    pending = pending.filter(p => !near(p.q, f.q));
+    pending.push({key: f.key, q: f.q, at: now});
+    if (seen) good.push(f);
+    else tracks = tracks.filter(t => t.key === f.key || !near(t.q, f.q)); // la carte a changé
+  }
+  return good;
+}
 function track(found) {
   const now = Date.now();
   const middle = q => ({x: (q[0].x + q[2].x) / 2, y: (q[0].y + q[2].y) / 2});
@@ -396,6 +424,7 @@ function scanCell(src, c) {
     const w = c.w * k, h = c.h * k, x = c.x + (c.w - w) / 2 + dx * c.w, y = c.y + (c.h - h) / 2 + dy * c.h;
     return [{x, y}, {x: x + w, y}, {x: x + w, y: y + h}, {x, y: y + h}];
   };
+  if (!hasDetail(crop(.85, 0, 0))) return null;
   return recognize(src, crop(.92, 0, 0),
     [[.92,0,0],[.85,0,0],[.99,0,0],[.92,-.04,0],[.92,.04,0],[.92,0,-.04],[.92,0,.04]].map(v => crop(...v)));
 }
@@ -416,14 +445,14 @@ function listFound() {
     const e = fetchCard(t.key);
     return `<button class="alt" data-key="${esc(t.key)}">${costly(e.data) ? '⭐ ' : ''}${esc(refs.get(t.key)?.name)} : <b>${esc(e.error ? 'erreur ' + e.error : label(e.data))}</b></button>`;
   }).join('');
-  if (html && html !== foundHTML) { foundHTML = html; $('found').innerHTML = html; } // le dernier prix reste affiché
+  if (html !== foundHTML) { foundHTML = html; $('found').innerHTML = html; } // seulement les cartes présentes
 }
 $('found').onclick = e => {
   const b = e.target.closest('button');
   if (b) openCard(b.dataset.key, []);
 };
 
-let next = 0;
+let next = 0, misses = {};
 function scan() {
   if (scanning && video.videoWidth && $('panel').hidden && !$('stage').hidden) {
     const vw = video.videoWidth, vh = video.videoHeight, ar = $('stage').clientWidth / $('stage').clientHeight;
@@ -436,7 +465,17 @@ function scan() {
       const {src, quads} = findQuads();
       clue = null;
       const [cols, rows] = gridSize(), grid = cols > 1 ? cells(cols, rows) : null;
-      let found = grid ? [0, 1, 2].map(() => scanCell(src, grid[next++ % grid.length])).filter(Boolean)
+      let found = grid ? [0, 1, 2].map(() => {
+          const c = grid[next++ % grid.length], hit = scanCell(src, c);
+          const inCell = t => { const m = center(t.q); return m.x > c.x && m.x < c.x + c.w && m.y > c.y && m.y < c.y + c.h; };
+          if (!hit) {
+            const i = next % grid.length;
+            misses[i] = (misses[i] || 0) + 1;
+            if (misses[i] >= 2) tracks = tracks.filter(t => !inCell(t));
+          }
+          if (hit) misses[next % grid.length] = 0;
+          return hit;
+        }).filter(Boolean)
         : quads.slice(0, 9).map(q => recognize(src, q)).filter(Boolean);
       let box = null;
       if (!grid && !found.length) { // aucune carte trouvée seule : on lit le cadre guide
@@ -449,7 +488,7 @@ function scan() {
         const hit = recognize(src, guide, variants);
         if (hit) found = [hit]; else box = [x, y, w, h];
       }
-      shown = track(found);
+      shown = track(confirm2(found));
       if (!shown.length && box) {
         ctx.setLineDash([14, 10]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
         ctx.strokeRect(...box); ctx.setLineDash([]);
@@ -997,6 +1036,8 @@ $('lang').value = settings.lang;
 $('currency').value = settings.currency;
 $('vibrate').checked = settings.vibrate;
 $('min').value = settings.min;
+$('strict').value = settings.strict;
+$('strict').onchange = () => { settings.strict = Number($('strict').value); saveSettings(); shown = []; tracks = []; pending = []; };
 $('min').onchange = () => { settings.min = Math.max(0, Number($('min').value) || 0); saveSettings(); };
 $('lang').onchange = () => { settings.lang = $('lang').value; saveSettings(); stopScan(); refs.clear(); loadIndex(); };
 $('currency').onchange = () => { settings.currency = $('currency').value; saveSettings(); };
