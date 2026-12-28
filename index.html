@@ -364,7 +364,7 @@ function confirmDetected(found) {
     const prior = candidates.find(t => t.key === f.key && Math.hypot(t.x-c.x,t.y-c.y) < Math.max(22,width*.4));
     const count = prior ? prior.count+1 : 1;
     next.push({key:f.key,x:c.x,y:c.y,count,seen:now});
-    if (count>=3) confirmed.push(f);
+    if (count>=4) confirmed.push(f);
   }
   candidates=next;
   return confirmed;
@@ -382,9 +382,9 @@ function scan() {
       const found=[];
       for(const q of quads.slice(0,18)) {
         const best=identify(src,[q]);
-        if(!best.length || best[0][1]>215) continue;
+        if(!best.length || best[0][1]>185) continue;
         const other=best.find(([k])=>refs.get(k).name!==refs.get(best[0][0]).name);
-        if(other && other[1]-best[0][1]<24) continue;
+        if(other && other[1]-best[0][1]<36) continue;
         found.push({q,key:best[0][0],alts:best.slice(1).map(x=>x[0])});
       }
       shown=track(confirmDetected(found));
@@ -415,8 +415,12 @@ async function openCard(key, alts) {
     trend = `<p>Tendance 7 jours contre 30 jours : <b>${p >= 0 ? '+' : ''}${p.toFixed(0)} %</b></p>`;
   }
   const q = encodeURIComponent(`pokemon ${r.name} ${d?.localId ?? ''} ${d?.set?.name ?? ''}`);
+  const psaQuery = grade => `https://www.ebay.ca/sch/i.html?_nkw=${encodeURIComponent(`Pokemon ${r.name} ${d?.set?.name ?? ''} ${d?.localId ?? ''} PSA ${grade}`)}&LH_Sold=1&LH_Complete=1`;
+  const psaLinks = [8,9,10].map(g => `<a href="${psaQuery(g)}" target="_blank" rel="noopener">Ventes PSA ${g}</a>`).join(' · ');
   panel.innerHTML = `<button id="close">Fermer</button> <button id="keep">+ Ma collection</button><img src="${esc(r.image)}/low.webp" alt="">
     <h2>${esc(r.name)}</h2><p>${esc(d?.set?.name)} #${esc(d?.localId)} · ${esc(d?.rarity)}</p>
+    <h3>Gradation PSA</h3><p>Comparez les ventes de cartes gradées : ${psaLinks}</p>
+    <p><small>Les liens affichent des annonces vendues sur eBay, pas des prix PSA calculés. Vérifiez l'édition et le numéro avant de comparer. La note PSA ne peut pas être déterminée par ce scan.</small></p>
     ${trend}${tp}${rows('Cardmarket (Europe)', cm, '€')}
     ${tp || cm ? '' : '<p>Aucun prix disponible pour cette carte.</p>'}
     <p><a target="_blank" rel="noopener" href="https://www.ebay.ca/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1">Voir les dernières ventes sur eBay</a></p>
