@@ -62,6 +62,10 @@ nav button{flex:1}
 #detected .pricecell b{display:block;font-size:17px}
 #gradeSection label{display:block;margin:12px 0}
 #gradeSection input[type=file]{display:block;width:100%;margin-top:6px}
+#gradeCameraWrap{margin:12px 0;background:#000;border-radius:12px;overflow:hidden}
+#gradeCamera{width:100%;max-height:52vh;object-fit:contain;display:block}
+#gradeCaptureButtons{display:flex;gap:8px;flex-wrap:wrap}
+#gradeCaptureButtons button{flex:1}
 #gradeEstimate{margin:12px 0;padding:12px;border-radius:12px;background:#0b294d}
 #gradeEstimate .score{font-size:28px;font-weight:800;color:#ffcb05}
 #gradePhotoPreview figure{width:calc(50% - 4px)}
@@ -92,9 +96,11 @@ nav button{flex:1}
 </div>
 <section id="gradeSection" hidden style="padding:0 16px 24px">
   <h2>🏅 Gradation et estimation par photo</h2>
-  <p>Photographiez le devant et le dos de la carte, bien à plat et avec un bon éclairage.</p>
-  <label>Photo du devant <input id="gradeFront" type="file" accept="image/*" capture="environment"></label>
-  <label>Photo du dos <input id="gradeBack" type="file" accept="image/*" capture="environment"></label>
+  <p>Placez la carte devant la caméra du site. Vous pourrez capturer le devant et le dos sans choisir de photo dans votre téléphone.</p>
+  <button id="startGradeCamera" type="button">📷 Activer la caméra</button>
+  <div id="gradeCameraWrap" hidden><video id="gradeCamera" autoplay playsinline muted></video></div>
+  <div id="gradeCaptureButtons" hidden><button id="captureFront" type="button">📸 Capturer le devant</button><button id="captureBack" type="button">📸 Capturer le dos</button></div>
+  <canvas id="gradeCaptureCanvas" hidden></canvas>
   <div id="gradePhotoPreview" class="photos"></div>
   <button id="estimateGrade" type="button">🔎 Analyser les photos</button>
   <div id="gradeEstimate" aria-live="polite"></div>
@@ -308,13 +314,29 @@ function fetchCard(key) {
   return prices.get(key);
 }
 function priceOf(d) {
-  const tp = d?.pricing?.tcgplayer || {};
-  for (const v of ['normal', 'holofoil', 'reverse-holofoil'])
-    if (tp[v]?.marketPrice != null) return {v: tp[v].marketPrice, cur: '$ US'};
-  const cm = d?.pricing?.cardmarket;
-  const n = cm?.trend ?? cm?.avg30;
-  return n != null ? {v: n, cur: '€'} : null;
+  if (!d) return null;
+  const candidates = [];
+  const addTcg = obj => {
+    if (!obj || typeof obj !== 'object') return;
+    for (const variant of ['normal','holofoil','reverse-holofoil','1st-edition','1st-edition-holofoil','unlimited','unlimited-holofoil']) {
+      const v = obj[variant];
+      const n = v?.marketPrice ?? v?.midPrice ?? v?.lowPrice;
+      if (Number.isFinite(Number(n)) && Number(n) > 0) candidates.push({v:Number(n),cur:'$ US'});
+    }
+  };
+  addTcg(d.pricing?.tcgplayer);
+  const cm = d.pricing?.cardmarket;
+  for (const n of [cm?.trend,cm?.avg30,cm?.avg,cm?.['trend-holo'],cm?.['avg30-holo'],cm?.['avg-holo']])
+    if (Number.isFinite(Number(n)) && Number(n) > 0) candidates.push({v:Number(n),cur:'€'});
+  for (const variant of d.variants_detailed || []) {
+    addTcg(variant.pricing?.tcgplayer);
+    const v=variant.pricing?.cardmarket;
+    for (const n of [v?.trend,v?.avg30,v?.avg,v?.['trend-holo'],v?.['avg30-holo']])
+      if (Number.isFinite(Number(n)) && Number(n)>0) candidates.push({v:Number(n),cur:'€'});
+  }
+  return candidates[0] || null;
 }
+
 function label(d) {
   if (!d) return '…';
   const p = priceOf(d);
@@ -442,34 +464,36 @@ async function loadPokeInvest(key) {
 
 async function updateDetectedPrices(found) {
   const box = $('detected');
-  if (!found.length) {
-    box.hidden = true;
-    lastDetectedKey = '';
-    return;
-  }
+  if (!found.length) { box.hidden = true; lastDetectedKey = ''; return; }
   const key = found[0].key;
   if (key === lastDetectedKey) return;
   lastDetectedKey = key;
   const token = ++detectedRenderToken;
   const r = refs.get(key);
   box.hidden = false;
-  box.innerHTML = `<h3>${esc(r.name)} <small>(${esc(r.id)})</small></h3><p>Chargement des prix…</p>`;
-  const d = await fetchCard(key).promise;
-  if (token !== detectedRenderToken) return;
-  const raw = priceOf(d);
-  let cells = `<div class="pricecell"><span>RAW</span><b>${raw ? show(raw.v, raw.cur) : 'N/D'}</b></div>`;
+  box.innerHTML = `<h3>${esc(r.name)} <small>(${esc(r.id)})</small></h3><p>Recherche du prix RAW…</p>`;
   try {
-    const data = await loadPokeInvest(key);
+    const d = await fetchCard(key).promise;
     if (token !== detectedRenderToken) return;
-    const values = [7,8,9,10].map(g => (data.graded || []).find(v =>
-      v.grader === 'PSA' && String(v.grade) === String(g))?.median_usd);
-    cells += values.map((v,i) => `<div class="pricecell"><span>PSA ${i+7}</span><b>${Number.isFinite(v) ? show(v, '$ US') : 'N/D'}</b></div>`).join('');
-    box.innerHTML = `<h3>${esc(r.name)} <small>(${esc(r.id)})</small></h3><div class="pricegrid">${cells}</div><p class="muted">Prix médians indicatifs · RAW via TCGdex, PSA via PokeInvest.</p><button id="detectedDetails" type="button">Voir la fiche complète</button>`;
+    const raw = priceOf(d);
+    const rawText = raw ? show(raw.v, raw.cur) : 'Non disponible pour cette carte';
+    box.innerHTML = `<h3>${esc(r.name)} <small>(${esc(r.id)})</small></h3><div class="pricegrid"><div class="pricecell"><span>Prix RAW</span><b>${esc(rawText)}</b></div></div><p class="muted">Prix indicatif selon les données TCGdex. Certaines cartes n’ont pas de cotation.</p><button id="detectedDetails" type="button">Voir la fiche complète</button>`;
+    $('detectedDetails').onclick = () => openCard(key, found[0].alts || []);
+    // Les prix PSA sont facultatifs : ils ne doivent jamais retarder le prix RAW.
+    if (psaKey.value.trim()) {
+      try {
+        const data = await loadPokeInvest(key);
+        if (token !== detectedRenderToken) return;
+        const values = [7,8,9,10].map(g => (data.graded || []).find(v => v.grader === 'PSA' && String(v.grade) === String(g))?.median_usd);
+        const cells = values.map((v,i) => `<div class="pricecell"><span>PSA ${i+7}</span><b>${Number.isFinite(v) ? show(v, '$ US') : 'N/D'}</b></div>`).join('');
+        box.querySelector('.pricegrid').insertAdjacentHTML('beforeend', cells);
+      } catch (e) { console.warn('Prix PSA indisponibles:', e); }
+    }
   } catch (e) {
     if (token !== detectedRenderToken) return;
-    box.innerHTML = `<h3>${esc(r.name)} <small>(${esc(r.id)})</small></h3><div class="pricegrid">${cells}</div><p class="muted">${esc(e.message)} Les prix PSA seront affichés dès que la clé API sera configurée.</p><button id="detectedDetails" type="button">Voir la fiche complète</button>`;
+    box.innerHTML = `<h3>${esc(r.name)} <small>(${esc(r.id)})</small></h3><p>Prix indisponible : impossible de récupérer les données de prix. ${esc(e.message)}</p><button id="detectedDetails" type="button">Voir la fiche complète</button>`;
+    $('detectedDetails').onclick = () => openCard(key, found[0].alts || []);
   }
-  $('detectedDetails').onclick = () => openCard(key, found[0].alts || []);
 }
 
 function scan(){
@@ -803,8 +827,35 @@ function previewGradePhoto(input, label) {
   const cap = document.createElement('figcaption'); cap.textContent = label;
   figure.append(img, cap); preview.append(figure);
 }
-$('gradeFront').onchange = () => previewGradePhoto($('gradeFront'), 'Devant');
-$('gradeBack').onchange = () => previewGradePhoto($('gradeBack'), 'Dos');
+let gradeFrontFile = null, gradeBackFile = null, gradeCameraStream = null;
+const gradeVideo = $('gradeCamera');
+function setGradePhoto(file, label) {
+  if (label === 'Devant') gradeFrontFile = file; else gradeBackFile = file;
+  const preview = $('gradePhotoPreview');
+  const old = preview.querySelector(`[data-photo="${label}"]`);
+  if (old) old.remove();
+  const figure = document.createElement('figure'); figure.dataset.photo = label;
+  const img = document.createElement('img'); img.alt = `Photo ${label}`; img.src = URL.createObjectURL(file);
+  const cap = document.createElement('figcaption'); cap.textContent = `${label} — photo capturée`;
+  figure.append(img, cap); preview.append(figure);
+}
+$('startGradeCamera').onclick = async () => {
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Caméra non prise en charge. Ouvrez le site en HTTPS dans un navigateur récent.');
+    gradeCameraStream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920}},audio:false});
+    gradeVideo.srcObject = gradeCameraStream; await gradeVideo.play();
+    $('gradeCameraWrap').hidden = false; $('gradeCaptureButtons').hidden = false;
+    $('startGradeCamera').textContent = 'Caméra activée';
+  } catch(e) { $('gradeEstimate').textContent = 'Impossible d’ouvrir la caméra : ' + e.message; }
+};
+function captureGradeSide(label) {
+  if (!gradeVideo.videoWidth) { $('gradeEstimate').textContent = 'Attendez que la caméra soit prête.'; return; }
+  const canvas = $('gradeCaptureCanvas'); canvas.width = gradeVideo.videoWidth; canvas.height = gradeVideo.videoHeight;
+  canvas.getContext('2d').drawImage(gradeVideo,0,0,canvas.width,canvas.height);
+  canvas.toBlob(blob => { if (!blob) return; setGradePhoto(new File([blob], `pokemon-${label.toLowerCase()}.jpg`, {type:'image/jpeg'}),label); },'image/jpeg',0.95);
+}
+$('captureFront').onclick = () => captureGradeSide('Devant');
+$('captureBack').onclick = () => captureGradeSide('Dos');
 
 async function photoMetrics(file) {
   if (!file) return null;
@@ -835,7 +886,7 @@ async function photoMetrics(file) {
 }
 $('estimateGrade').onclick = async () => {
   const out = $('gradeEstimate');
-  const frontFile = $('gradeFront').files?.[0], backFile = $('gradeBack').files?.[0];
+  const frontFile = gradeFrontFile, backFile = gradeBackFile;
   if (!frontFile) { out.textContent = 'Ajoutez au minimum une photo nette du devant de la carte.'; return; }
   out.textContent = 'Analyse des photos…';
   try {
@@ -866,6 +917,7 @@ $('estimateGrade').onclick = async () => {
 };
 
 function view(name) {
+  if (name !== 'grade' && gradeCameraStream) { gradeCameraStream.getTracks().forEach(t => t.stop()); gradeCameraStream = null; gradeVideo.srcObject = null; $('gradeCameraWrap').hidden = true; $('gradeCaptureButtons').hidden = true; $('startGradeCamera').textContent = '📷 Activer la caméra'; }
   $('stage').hidden = name !== 'scan';
   $('coll').hidden = name !== 'coll';
   $('settings').hidden = name !== 'set';
