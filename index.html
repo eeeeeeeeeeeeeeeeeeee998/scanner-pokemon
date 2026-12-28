@@ -306,7 +306,7 @@ function track(found) {
     tracks = tracks.filter(t => Math.hypot(middle(t.q).x - m.x, middle(t.q).y - m.y) > reach);
     tracks.push({...f, seen: now});
   }
-  return tracks = tracks.filter(t => now - t.seen < 450);
+  return tracks = tracks.filter(t => now - t.seen < 500);
 }
 function drawCard(t) {
   const {q, key} = t;
@@ -350,48 +350,42 @@ function scanCell(src, c) {
     [[.92,0,0],[.85,0,0],[.99,0,0],[.92,-.04,0],[.92,.04,0],[.92,0,-.04],[.92,0,.04]].map(v => crop(...v)));
 }
 const gridSize = () => GRIDS[settings.grid] || GRIDS[0];
-// Mode libre : cherche les contours de cartes partout dans l'image.
-// Confirmation temporelle pour limiter les faux positifs.
-let candidates = [];
-function confirmDetected(found) {
-  const now = Date.now();
-  const center = q => ({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2});
-  const next = [];
-  const confirmed = [];
-  for (const f of found) {
-    const c = center(f.q);
-    const width = Math.hypot(f.q[1].x-f.q[0].x,f.q[1].y-f.q[0].y);
-    const prior = candidates.find(t => t.key === f.key && Math.hypot(t.x-c.x,t.y-c.y) < Math.max(22,width*.4));
-    const count = prior ? prior.count+1 : 1;
-    next.push({key:f.key,x:c.x,y:c.y,count,seen:now});
-    if (count>=4) confirmed.push(f);
+// Scan libre : aucune grille ni selection du nombre de cartes.
+let pending = [];
+function stableHits(found) {
+  const center=q=>({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2});
+  const next=[],confirmed=[];
+  for(const f of found) {
+    const m=center(f.q),w=Math.hypot(f.q[1].x-f.q[0].x,f.q[1].y-f.q[0].y);
+    const prev=pending.find(t=>t.key===f.key&&Math.hypot(t.x-m.x,t.y-m.y)<Math.max(20,w*.35));
+    const count=prev?prev.count+1:1;
+    next.push({key:f.key,x:m.x,y:m.y,count});
+    if(count>=3)confirmed.push(f);
   }
-  candidates=next;
+  pending=next;
   return confirmed;
 }
 function scan() {
-  if (scanning && video.videoWidth && $('panel').hidden && !$('stage').hidden) {
+  if(scanning&&video.videoWidth&&$('panel').hidden&&!$('stage').hidden){
     const vw=video.videoWidth,vh=video.videoHeight,ar=$('stage').clientWidth/$('stage').clientHeight;
-    const sw=Math.min(vw,vh*ar),sh=Math.min(vh,vw/ar),scale=Math.min(1,960/Math.max(sw,sh));
-    frame.width=overlay.width=Math.round(sw*scale);
-    frame.height=overlay.height=Math.round(sh*scale);
+    const sw=Math.min(vw,vh*ar),sh=Math.min(vh,vw/ar),k=Math.min(1,960/Math.max(sw,sh));
+    frame.width=overlay.width=Math.round(sw*k);frame.height=overlay.height=Math.round(sh*k);
     frame.getContext('2d',{willReadFrequently:true}).drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,frame.width,frame.height);
-    try {
-      const {src,quads}=findQuads();
-      clue=null;
-      const found=[];
-      for(const q of quads.slice(0,18)) {
-        const best=identify(src,[q]);
-        if(!best.length || best[0][1]>185) continue;
-        const other=best.find(([k])=>refs.get(k).name!==refs.get(best[0][0]).name);
-        if(other && other[1]-best[0][1]<36) continue;
-        found.push({q,key:best[0][0],alts:best.slice(1).map(x=>x[0])});
+    try{
+      const {src,quads}=findQuads(),found=[];
+      // Seulement les contours de cartes, jamais de recherche forcee sur une case vide.
+      for(const q of quads.slice(0,18)){
+        const ranking=identify(src,[q]);
+        if(!ranking.length||ranking[0][1]>245)continue;
+        const rival=ranking.find(([key])=>refs.get(key).name!==refs.get(ranking[0][0]).name);
+        if(rival&&rival[1]-ranking[0][1]<18)continue;
+        found.push({q,key:ranking[0][0],alts:ranking.slice(1).map(x=>x[0])});
       }
-      shown=track(confirmDetected(found));
+      shown=track(stableHits(found));
       shown.forEach(drawCard);
-      status(shown.length ? `${shown.length} carte(s) reconnue(s). Touchez une carte pour les details.` : 'Recherche des cartes dans toute l’image…');
+      status(shown.length?`${shown.length} carte(s) reconnue(s). Touchez une carte pour les details.`:'Recherche automatique des cartes…');
       src.delete();
-    } catch(e) {console.error(e);status('Erreur de lecture : '+e.message);}
+    }catch(e){console.error(e);status('Erreur de lecture : '+e.message);}
   }
   setTimeout(scan,250);
 }
@@ -415,16 +409,31 @@ async function openCard(key, alts) {
     trend = `<p>Tendance 7 jours contre 30 jours : <b>${p >= 0 ? '+' : ''}${p.toFixed(0)} %</b></p>`;
   }
   const q = encodeURIComponent(`pokemon ${r.name} ${d?.localId ?? ''} ${d?.set?.name ?? ''}`);
-  const psaQuery = grade => `https://www.ebay.ca/sch/i.html?_nkw=${encodeURIComponent(`Pokemon ${r.name} ${d?.set?.name ?? ''} ${d?.localId ?? ''} PSA ${grade}`)}&LH_Sold=1&LH_Complete=1`;
-  const psaLinks = [8,9,10].map(g => `<a href="${psaQuery(g)}" target="_blank" rel="noopener">Ventes PSA ${g}</a>`).join(' · ');
+  const psaLink = `https://www.pokeinvest.io`;
+  const psaBlock = `<h3>Prix des cartes gradées PSA</h3><div id="psaPrices">Recherche des prix PSA 8, 9 et 10…</div><p><small>Source : <a href="${psaLink}" target="_blank" rel="noopener">Prices by PokeInvest</a>. Médianes des ventes en USD, lorsque disponibles.</small></p>`;
   panel.innerHTML = `<button id="close">Fermer</button> <button id="keep">+ Ma collection</button><img src="${esc(r.image)}/low.webp" alt="">
     <h2>${esc(r.name)}</h2><p>${esc(d?.set?.name)} #${esc(d?.localId)} · ${esc(d?.rarity)}</p>
-    <h3>Gradation PSA</h3><p>Comparez les ventes de cartes gradées : ${psaLinks}</p>
-    <p><small>Les liens affichent des annonces vendues sur eBay, pas des prix PSA calculés. Vérifiez l'édition et le numéro avant de comparer. La note PSA ne peut pas être déterminée par ce scan.</small></p>
-    ${trend}${tp}${rows('Cardmarket (Europe)', cm, '€')}
+    ${psaBlock}${trend}${tp}${rows('Cardmarket (Europe)', cm, '€')}
     ${tp || cm ? '' : '<p>Aucun prix disponible pour cette carte.</p>'}
     <p><a target="_blank" rel="noopener" href="https://www.ebay.ca/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1">Voir les dernières ventes sur eBay</a></p>
     ${alts.length ? '<p>Mauvaise carte ?</p>' : ''}<div id="alts"></div>`;
+  // PokeInvest accepte les identifiants de cartes PokemonTCG, proches de ceux de TCGdex.
+  // Les appels depuis un autre site peuvent etre refuses sans cle API : ne pas inventer de prix.
+  (async () => {
+    const target = $('psaPrices');
+    if(!target)return;
+    try {
+      const result = await getJSON(`https://www.pokeinvest.io/api/prices/${encodeURIComponent(r.id)}`);
+      if(!$('psaPrices') || $('psaPrices')!==target)return;
+      const grades=[8,9,10];
+      target.innerHTML=grades.map(g=>{
+        const v=result.graded?.find(x=>x.grader==='PSA'&&String(x.grade)===String(g));
+        return `<p><b>PSA ${g} :</b> ${v&&Number.isFinite(v.median_usd)?show(v.median_usd,'$ US'):'Prix non disponible'}${v?.sales!=null?` (${v.sales} ventes)`:''}</p>`;
+      }).join('');
+    } catch(e) {
+      if($('psaPrices')===target)target.textContent='Prix PSA indisponibles automatiquement (accès à la source refusé, limite gratuite ou carte introuvable).';
+    }
+  })();
   $('close').onclick = () => panel.hidden = true;
   $('keep').onclick = () => { addToColl(key); $('keep').textContent = 'Ajoutée ✓'; };
   alts.forEach(k => {
@@ -725,7 +734,7 @@ async function startCamera() {
   }
 }
 function stopScan() {
-  scanning = false; shown = []; tracks = []; candidates = [];
+  scanning = false; shown = []; tracks = []; pending = [];
   ctx.clearRect(0, 0, overlay.width, overlay.height);
   $('start').textContent = '▶ Commencer le scan';
 }
