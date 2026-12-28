@@ -10,7 +10,7 @@ body{margin:0;background:#111;color:#eee;font:16px system-ui,sans-serif}
 header{padding:10px 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 select,input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #444;background:#222;color:#eee}
 button{background:#e3350d;border:0;font-weight:600}
-#set{flex:1 1 180px;min-width:0}
+#start{flex:1}
 #status{padding:4px 16px;color:#aaa;font-size:14px}
 #stage{position:relative}
 video,#overlay{width:100%;display:block}
@@ -38,27 +38,48 @@ button:disabled{opacity:.45;box-shadow:none}
 .item,td{border-color:#3b6aa8}
 #status,small{color:#c4dbf7}
 .alt{background:#fff;font-size:14px}
+#stage{margin:8px;border-radius:16px;overflow:hidden;background:#000;height:68vh;height:68dvh}
+video,#overlay{height:100%}
+video{object-fit:cover}
+#start{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);white-space:nowrap;font-size:19px}
+#start:active{transform:translateX(-50%) translateY(3px)}
+nav{display:flex;gap:10px;padding:4px 8px}
+nav button{flex:1}
+#refresh{width:100%;margin:0 0 12px}
+#coll,#settings{padding:0 16px 24px}
+#settings label{display:block;margin:14px 0}
+.photos{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.photos figure{margin:0;width:calc(50% - 4px)}
+.photos img,#panel .photos img{width:100%;float:none;margin:0;border-radius:8px}
+#panel label{display:block;margin:10px 0}
+#panel textarea{width:100%;font:inherit;border-radius:8px;padding:8px}
+#panel .small{width:110px}
+#addPhoto{width:100%;margin-bottom:12px}
+#mode{position:absolute;top:10px;right:10px;padding:8px 12px}
 </style>
 </head>
 <body>
-<header>
-  <select id="lang"><option value="en">Cartes EN</option><option value="fr">Cartes FR</option></select>
-  <select id="set"></select>
-  <button id="add">Ajouter l'extension</button>
-  <button id="all">Toutes les cartes</button>
-  <button id="start" disabled>Démarrer la caméra</button>
-  <button id="showColl">Ma collection</button>
-</header>
-<button id="refresh">🔄 Actualiser les prix</button>
+<div id="stage"><video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas>
+  <button id="mode"></button>
+  <button id="start">▶ Commencer le scan</button></div>
+<nav><button id="showColl">📚 Ma collection</button><button id="showSet">⚙️ Réglages</button></nav>
 <div id="status">Chargement…</div>
-<div id="stage"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
 <div id="coll" hidden>
   <h2>Ma collection</h2>
+  <button id="refresh">🔄 Actualiser les prix</button>
   <p id="total"></p>
-  <input id="search" placeholder="Ajouter par nom (cartes chargées)">
+  <button id="addPhoto">📸 Ajouter une carte par photo</button>
+  <input type="file" id="shot" accept="image/*" capture="environment" hidden>
+  <input id="search" placeholder="Ajouter par nom">
   <div id="results"></div>
   <div id="items"></div>
-  <p><button id="export">Sauvegarder</button> <button id="import">Restaurer</button></p>
+</div>
+<div id="settings" hidden>
+  <h2>Réglages</h2>
+  <label>Langue des cartes <select id="lang"><option value="en">Anglais</option><option value="fr">Français</option></select></label>
+  <label>Monnaie <select id="currency"><option value="CAD">Dollar canadien</option><option value="USD">Dollar américain</option><option value="EUR">Euro</option></select></label>
+  <label><input type="checkbox" id="vibrate"> Vibrer quand une carte est reconnue</label>
+  <p>Ma collection : <button id="export">Sauvegarder</button> <button id="import">Restaurer</button></p>
   <input type="file" id="file" accept=".json" hidden>
 </div>
 <div id="panel" hidden></div>
@@ -67,38 +88,65 @@ button:disabled{opacity:.45;box-shadow:none}
 <script>
 const API = 'https://api.tcgdex.net/v2/';
 const W = 245, H = 337;          // taille normalisée d'une carte
-const MAX_DIST = 210;            // seuil de reconnaissance (sur 768 bits) : à ajuster
+const SURE = 250, MAYBE = 310, MARGIN = 14; // seuils de reconnaissance (sur 768 bits)
 const $ = id => document.getElementById(id);
 const video = $('video'), overlay = $('overlay'), ctx = overlay.getContext('2d');
 const frame = document.createElement('canvas');
 const refs = new Map();          // clé -> {id, lang, name, image, hash}
 const prices = new Map();        // clé -> fiche complète
-let shown = [];
+let shown = [], scanning = false;
+
+/* ---------- Réglages et monnaie ---------- */
+const settings = {lang: 'en', currency: 'CAD', vibrate: true};
+let rates = {USD: 1};
+try {
+  Object.assign(settings, JSON.parse(localStorage.getItem('settings')));
+  rates = JSON.parse(localStorage.getItem('rates')) || rates;
+} catch {}
+const CODE = {'$ US': 'USD', '€': 'EUR'}; // monnaies des sources de prix
+const convert = (v, from, to) => from === to ? v : rates[from] && rates[to] ? v / rates[from] * rates[to] : null;
+const fmt = (v, code) => new Intl.NumberFormat('fr-CA', {style: 'currency', currency: code}).format(v);
+function show(v, cur) {
+  const c = convert(v, CODE[cur], settings.currency);
+  return c == null ? fmt(v, CODE[cur]) : fmt(c, settings.currency);
+}
+async function loadRates() {
+  try {
+    const d = await getJSON('https://api.frankfurter.dev/v1/latest?base=USD&symbols=CAD,EUR');
+    rates = {USD: 1, ...d.rates};
+    localStorage.setItem('rates', JSON.stringify(rates));
+    render();
+  } catch (e) { console.warn('Taux de change indisponibles', e); }
+}
 
 const status = t => $('status').textContent = t;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const getJSON = async url => { const r = await fetch(url, {cache: 'no-cache'}); if (!r.ok) throw new Error(r.status); return r.json(); };
 
-/* ---------- Empreinte visuelle : dHash 16x16 par couleur ---------- */
-const small = document.createElement('canvas');
-small.width = 17; small.height = 16;
-const sctx = small.getContext('2d', {willReadFrequently: true});
+/* ---------- Empreinte visuelle (même calcul que dans cartes.yml) ---------- */
+const norm = document.createElement('canvas');
+norm.width = W; norm.height = H;
+const nctx = norm.getContext('2d', {willReadFrequently: true});
 function hashOf(source) {
-  sctx.drawImage(source, 0, 0, 17, 16);
-  const d = sctx.getImageData(0, 0, 17, 16).data;
-  const bits = new Uint8Array(768);
+  nctx.drawImage(source, 0, 0, W, H);
+  const d = nctx.getImageData(0, 0, W, H).data;
+  const cells = [];
+  for (let y = 0; y < 16; y++)
+    for (let x = 0; x < 17; x++) {
+      const x0 = Math.floor(x * W / 17), x1 = Math.floor((x + 1) * W / 17);
+      const y0 = Math.floor(y * H / 16), y1 = Math.floor((y + 1) * H / 16);
+      const sum = [0, 0, 0];
+      for (let j = y0; j < y1; j++)
+        for (let i = x0; i < x1; i++)
+          for (let c = 0; c < 3; c++) sum[c] += d[(j * W + i) * 4 + c];
+      cells.push(sum.map(v => v / ((x1 - x0) * (y1 - y0))));
+    }
+  const out = new Uint32Array(24);
   let n = 0;
   for (let c = 0; c < 3; c++)
     for (let y = 0; y < 16; y++)
-      for (let x = 0; x < 16; x++) {
-        const i = (y * 17 + x) * 4 + c;
-        bits[n++] = d[i] > d[i + 4] ? 1 : 0;
-      }
-  return bits;
-}
-function pack(bits) {
-  const out = new Uint32Array(24);
-  for (let i = 0; i < 768; i++) if (bits[i]) out[i >>> 5] |= 1 << (i & 31);
+      for (let x = 0; x < 16; x++, n++)
+        if (cells[y * 17 + x][c] > cells[y * 17 + x + 1][c]) out[n >>> 5] |= 1 << (n & 31);
   return out;
 }
 function distance(a, b) {
@@ -112,86 +160,22 @@ function distance(a, b) {
   return n;
 }
 
-/* ---------- Stockage sur le téléphone ---------- */
-const dbReady = new Promise((ok, ko) => {
-  const q = indexedDB.open('scanner', 1);
-  q.onupgradeneeded = () => q.result.createObjectStore('refs');
-  q.onsuccess = () => ok(q.result); q.onerror = () => ko(q.error);
-});
-async function saveRefs(list) {
-  try {
-    const tx = (await dbReady).transaction('refs', 'readwrite');
-    for (const [k, v] of list) tx.objectStore('refs').put(v, k);
-  } catch (e) { console.warn(e); }
-}
-async function restoreRefs() {
-  try {
-    const store = (await dbReady).transaction('refs').objectStore('refs');
-    await new Promise(ok => {
-      const q = store.openCursor();
-      q.onsuccess = () => { const c = q.result; if (!c) return ok(); refs.set(c.key, c.value); c.continue(); };
-      q.onerror = ok;
-    });
-  } catch (e) { console.warn(e); }
-  if (refs.size) { $('start').disabled = false; status(`${refs.size} cartes déjà enregistrées.`); }
-}
-
-/* ---------- Catalogue ---------- */
-async function loadSets() {
-  try {
-    const sets = await getJSON(API + $('lang').value + '/sets');
-    $('set').innerHTML = sets.reverse().map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
-    if (!refs.size) status('Ajoutez une extension, ou « Toutes les cartes » (long la première fois, en wifi).');
-  } catch { status('Impossible de charger les extensions. Vérifiez la connexion.'); }
-}
-
-const loadImage = url => new Promise((ok, ko) => {
-  const im = new Image();
-  im.crossOrigin = 'anonymous';
-  im.onload = () => ok(im); im.onerror = ko; im.src = url;
-});
-
-async function loadSet(lang, id) {
-  const set = await getJSON(`${API}${lang}/sets/${encodeURIComponent(id)}`);
-  // on exclut les cartes numériques (Pocket) et celles déjà enregistrées
-  const cards = set.cards.filter(c => c.image && !c.image.includes('/tcgp/') && !refs.has(lang + ':' + c.id));
-  let failed = 0;
-  for (let i = 0; i < cards.length && !stop; i += 8) {
-    const fresh = [];
-    await Promise.all(cards.slice(i, i + 8).map(async c => {
-      try {
-        const im = await loadImage(c.image + '/low.webp');
-        const ref = {id: c.id, lang, name: c.name, image: c.image, hash: pack(hashOf(im))};
-        refs.set(lang + ':' + c.id, ref);
-        fresh.push([lang + ':' + c.id, ref]);
-      } catch { failed++; }
-    }));
-    await saveRefs(fresh);
-    status(`${set.name} : ${Math.min(i + 8, cards.length)}/${cards.length} (${refs.size} au total)`);
-  }
-  return failed;
-}
-
-let busy = false, stop = false;
-async function load(ids) {
-  busy = true; stop = false;
+/* ---------- Index des cartes ---------- */
+async function loadIndex() {
   const lang = $('lang').value;
-  $('add').disabled = true;
-  let failed = 0;
-  for (let i = 0; i < ids.length && !stop; i++) {
-    try { failed += await loadSet(lang, ids[i]); } catch { failed++; }
-    $('start').disabled = !refs.size;
+  status('Chargement de la liste des cartes…');
+  try {
+    const list = await getJSON(`cartes-${lang}.json`);
+    if ($('lang').value !== lang) return;
+    refs.clear(); prices.clear();
+    for (const [id, name, image, h] of list) {
+      const bytes = Uint8Array.from(atob(h), c => c.charCodeAt(0));
+      refs.set(lang + ':' + id, {id, lang, name, image, hash: new Uint32Array(bytes.buffer)});
+    }
+    status(`Prêt : ${refs.size} cartes reconnaissables.`);
+  } catch {
+    status("Liste des cartes absente. Lancez l'action « Cartes » dans GitHub, puis rechargez la page.");
   }
-  busy = false; $('add').disabled = false; $('all').textContent = 'Toutes les cartes';
-  status(`${refs.size} cartes enregistrées.` + (failed ? ` ${failed} échec(s) : relancez pour compléter.` : ''));
-}
-function addSet() { if (!busy && $('set').value) load([$('set').value]); }
-function addAll() {
-  if (busy) { stop = true; return; }
-  if (!confirm('Télécharger toutes les cartes ? Cela peut prendre longtemps et des centaines de Mo. Restez en wifi, écran allumé.')) return;
-  navigator.storage?.persist?.();
-  $('all').textContent = 'Arrêter';
-  load([...$('set').options].map(o => o.value));
 }
 
 /* ---------- Détection ---------- */
@@ -219,7 +203,7 @@ function findQuads() {
   cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
   cv.Canny(gray, edges, 40, 120);
   cv.dilate(edges, edges, kernel);
-  cv.findContours(edges, contours, hier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+  cv.findContours(edges, contours, hier, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
   const quads = [];
   for (let i = 0; i < contours.size(); i++) {
     const c = contours.get(i), a = new cv.Mat();
@@ -231,13 +215,25 @@ function findQuads() {
     c.delete(); a.delete();
   }
   [gray, edges, kernel, contours, hier].forEach(m => m.delete());
-  return {src, quads};
+  return {src, quads: cardsOnly(quads)};
+}
+
+// garde les formes aux proportions d'une carte, sans doublons, les plus grandes d'abord
+function cardsOnly(quads) {
+  const len = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const center = q => ({x: (q[0].x + q[2].x) / 2, y: (q[0].y + q[2].y) / 2});
+  const kept = [];
+  quads.map(q => ({q, w: len(q[0], q[1]), h: len(q[1], q[2])}))
+    .filter(c => c.w / c.h > 0.55 && c.w / c.h < 0.9)
+    .sort((a, b) => b.w * b.h - a.w * a.h)
+    .forEach(c => { if (!kept.some(k => len(center(k.q), center(c.q)) < k.w / 2)) kept.push(c); });
+  return kept.map(c => c.q);
 }
 
 const warped = document.createElement('canvas');
 const flipped = document.createElement('canvas');
 flipped.width = W; flipped.height = H;
-function identify(src, q) {
+function hashesOf(src, q) {
   const from = cv.matFromArray(4, 1, cv.CV_32FC2, q.flatMap(p => [p.x, p.y]));
   const to = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, W, 0, W, H, 0, H]);
   const M = cv.getPerspectiveTransform(from, to), out = new cv.Mat();
@@ -246,9 +242,19 @@ function identify(src, q) {
   [from, to, M, out].forEach(m => m.delete());
   const f = flipped.getContext('2d');
   f.setTransform(-1, 0, 0, -1, W, H); f.drawImage(warped, 0, 0);
-  const hashes = [pack(hashOf(warped)), pack(hashOf(flipped))];
-  return [...refs].map(([key, r]) => [key, Math.min(...hashes.map(h => distance(h, r.hash)))])
-    .sort((a, b) => a[1] - b[1]).slice(0, 4);
+  return [hashOf(warped), hashOf(flipped)];
+}
+function identify(src, quads) {
+  const hashes = quads.flatMap(q => hashesOf(src, q));
+  const top = []; // les 4 meilleures, triées
+  for (const [key, r] of refs) {
+    let d = 768;
+    for (const h of hashes) d = Math.min(d, distance(h, r.hash));
+    if (top.length < 4 || d < top[3][1]) {
+      top.push([key, d]); top.sort((a, b) => a[1] - b[1]); top.length = Math.min(top.length, 4);
+    }
+  }
+  return top;
 }
 
 /* ---------- Prix ---------- */
@@ -274,33 +280,123 @@ function priceOf(d) {
 function label(d) {
   if (!d) return '…';
   const p = priceOf(d);
-  return p ? p.v.toFixed(2) + ' ' + p.cur : 'prix n/d';
+  return p ? show(p.v, p.cur) : 'prix n/d';
 }
 
+let clue = null; // meilleure piste de l'image en cours
+function recognize(src, q, variants = [q]) {
+  const best = identify(src, variants);
+  if (!best.length) return null;
+  const [first, d] = best[0];
+  if (!clue || d < clue.d) clue = {name: refs.get(first).name, d};
+  // sûr, ou moins sûr mais nettement devant toute carte d'un autre nom
+  const other = best.find(([k]) => refs.get(k).name !== refs.get(first).name);
+  if (d > SURE && !(d <= MAYBE && (!other || other[1] - d >= MARGIN))) return null;
+  return {q, key: first, alts: best.slice(1).map(b => b[0])};
+}
+
+// une étiquette par carte, gardée un court instant pour éviter le clignotement
+let tracks = [];
+function track(found) {
+  const now = Date.now();
+  const middle = q => ({x: (q[0].x + q[2].x) / 2, y: (q[0].y + q[2].y) / 2});
+  for (const f of found) {
+    if (settings.vibrate && !tracks.some(t => t.key === f.key)) navigator.vibrate?.(60);
+    const m = middle(f.q), reach = Math.hypot(f.q[1].x - f.q[0].x, f.q[1].y - f.q[0].y) / 2;
+    tracks = tracks.filter(t => Math.hypot(middle(t.q).x - m.x, middle(t.q).y - m.y) > reach);
+    tracks.push({...f, seen: now});
+  }
+  return tracks = tracks.filter(t => now - t.seen < 1200);
+}
+function drawCard(t) {
+  const {q, key} = t;
+  const lines = [refs.get(key)?.name ?? '', label(fetchCard(key).data)];
+  ctx.strokeStyle = '#3f6'; ctx.lineWidth = 4;
+  ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.closePath(); ctx.stroke();
+  if (gridSize()[0] > 1) {
+    const x = Math.min(...q.map(p => p.x)), w = Math.max(...q.map(p => p.x)) - x, y = Math.max(...q.map(p => p.y)) - 56;
+    ctx.fillStyle = '#000d'; ctx.fillRect(x, y, w, 56);
+    ctx.fillStyle = '#3f6'; ctx.textAlign = 'center';
+    ctx.font = '18px system-ui'; ctx.fillText(lines[0], x + w / 2, y + 20, w - 6);
+    ctx.font = 'bold 26px system-ui'; ctx.fillText(lines[1], x + w / 2, y + 48, w - 6);
+    ctx.textAlign = 'left';
+    t.tag = {x, y, width: w};
+    return;
+  }
+  ctx.font = 'bold 26px system-ui';
+  const width = Math.max(...lines.map(l => ctx.measureText(l).width)) + 16;
+  const x = Math.max(0, Math.min(Math.min(...q.map(p => p.x)), overlay.width - width));
+  const y = Math.max(0, Math.min(...q.map(p => p.y)) - 68);
+  ctx.fillStyle = '#000c'; ctx.fillRect(x, y, width, 64);
+  ctx.fillStyle = '#3f6'; lines.forEach((l, i) => ctx.fillText(l, x + 8, y + 26 + i * 30));
+  t.tag = {x, y, width};
+}
+
+/* ---------- Mode classeur : une case par pochette ---------- */
+const GRIDS = [[1, 1], [3, 3], [4, 3]]; // colonnes, rangées
+function cells(cols, rows) {
+  const w = Math.min(frame.width * 0.96 / cols, frame.height * 0.75 / rows * W / H), h = w * H / W;
+  const left = (frame.width - w * cols) / 2, top = (frame.height - h * rows) / 2;
+  return Array.from({length: cols * rows}, (_, i) =>
+    ({x: left + (i % cols) * w, y: top + Math.floor(i / cols) * h, w, h}));
+}
+function scanCell(src, c) {
+  const crop = (k, dx, dy) => {
+    const w = c.w * k, h = c.h * k, x = c.x + (c.w - w) / 2 + dx * c.w, y = c.y + (c.h - h) / 2 + dy * c.h;
+    return [{x, y}, {x: x + w, y}, {x: x + w, y: y + h}, {x, y: y + h}];
+  };
+  return recognize(src, crop(.92, 0, 0),
+    [[.92,0,0],[.85,0,0],[.99,0,0],[.92,-.04,0],[.92,.04,0],[.92,0,-.04],[.92,0,.04]].map(v => crop(...v)));
+}
+const gridSize = () => GRIDS[settings.grid] || GRIDS[0];
+function modeLabel() {
+  const [c, r] = gridSize();
+  $('mode').textContent = c === 1 ? '▢ 1 carte' : `▦ Classeur ${c} × ${r}`;
+}
+$('mode').onclick = () => {
+  settings.grid = ((settings.grid || 0) + 1) % GRIDS.length;
+  shown = []; tracks = []; ctx.clearRect(0, 0, overlay.width, overlay.height);
+  modeLabel(); saveSettings();
+};
+
 function scan() {
-  if (video.videoWidth && $('panel').hidden && $('coll').hidden) {
-    const s = Math.min(1, 960 / video.videoWidth);
-    frame.width = overlay.width = video.videoWidth * s;
-    frame.height = overlay.height = video.videoHeight * s;
-    frame.getContext('2d', {willReadFrequently: true}).drawImage(video, 0, 0, frame.width, frame.height);
+  if (scanning && video.videoWidth && $('panel').hidden && !$('stage').hidden) {
+    const vw = video.videoWidth, vh = video.videoHeight, ar = $('stage').clientWidth / $('stage').clientHeight;
+    const sw = Math.min(vw, vh * ar), sh = Math.min(vh, vw / ar), s = Math.min(1, 960 / Math.max(sw, sh));
+    frame.width = overlay.width = Math.round(sw * s);
+    frame.height = overlay.height = Math.round(sh * s);
+    frame.getContext('2d', {willReadFrequently: true})
+      .drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, frame.width, frame.height);
     try {
       const {src, quads} = findQuads();
-      shown = [];
-      for (const q of quads.slice(0, 9)) {
-        const best = identify(src, q);
-        const ok = best.length && best[0][1] <= MAX_DIST;
-        ctx.strokeStyle = ok ? '#3f6' : '#888'; ctx.lineWidth = 4;
-        ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
-        ctx.closePath(); ctx.stroke();
-        if (!ok) continue;
-        const key = best[0][0];
-        const text = label(fetchCard(key).data);
-        const x = Math.min(...q.map(p => p.x)), y = Math.min(...q.map(p => p.y));
-        ctx.font = 'bold 26px system-ui';
-        ctx.fillStyle = '#000c'; ctx.fillRect(x, y, ctx.measureText(text).width + 16, 36);
-        ctx.fillStyle = '#3f6'; ctx.fillText(text, x + 8, y + 27);
-        shown.push({q, key, alts: best.slice(1).map(b => b[0])});
+      clue = null;
+      const [cols, rows] = gridSize(), grid = cols > 1 ? cells(cols, rows) : null;
+      let found = grid ? grid.map(c => scanCell(src, c)).filter(Boolean)
+        : quads.slice(0, 9).map(q => recognize(src, q)).filter(Boolean);
+      let box = null;
+      if (!grid && !found.length) { // aucune carte trouvée seule : on lit le cadre guide
+        const h = Math.min(frame.height * 0.7, frame.width * 0.8 * H / W), w = h * W / H;
+        const x = (frame.width - w) / 2, y = (frame.height - h) / 2;
+        const guide = [{x, y}, {x: x + w, y}, {x: x + w, y: y + h}, {x, y: y + h}];
+        // la carte n'est jamais parfaitement alignée : on essaie plusieurs découpes
+        const variants = [[1,0,0],[.9,0,0],[.95,0,0],[1.06,0,0],[1,-.04,0],[1,.04,0],[1,0,-.04],[1,0,.04]]
+          .map(([k, dx, dy]) => guide.map(p => ({x: x + w / 2 + (p.x - x - w / 2) * k + dx * w, y: y + h / 2 + (p.y - y - h / 2) * k + dy * h})));
+        const hit = recognize(src, guide, variants);
+        if (hit) found = [hit]; else box = [x, y, w, h];
       }
+      shown = track(found);
+      if (!shown.length && box) {
+        ctx.setLineDash([14, 10]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+        ctx.strokeRect(...box); ctx.setLineDash([]);
+      }
+      if (grid) {
+        ctx.strokeStyle = '#fff9'; ctx.lineWidth = 2;
+        grid.forEach(c => ctx.strokeRect(c.x, c.y, c.w, c.h));
+      }
+      shown.forEach(drawCard);
+      if (!shown.length && clue) status(`Pas encore sûr. Piste : ${clue.name} (écart ${clue.d}, plus bas = mieux)`);
+      else if (shown.length) status('Carte reconnue. Touchez-la pour les détails.');
       src.delete();
     } catch (e) { console.error(e); status('Erreur de lecture : ' + e.message); }
   }
@@ -316,7 +412,7 @@ async function openCard(key, alts) {
   const rows = (title, obj, unit) => {
     const lines = Object.entries(obj || {}).filter(([k, v]) => typeof v === 'number' && !/^id|productid/i.test(k));
     return lines.length ? `<h3>${title}</h3><table>${lines.map(([k, v]) =>
-      `<tr><td>${esc(k)}</td><td>${v.toFixed(2)} ${unit}</td></tr>`).join('')}</table>` : '';
+      `<tr><td>${esc(k)}</td><td>${show(v, unit)}</td></tr>`).join('')}</table>` : '';
   };
   const tp = Object.entries(d?.pricing?.tcgplayer || {}).filter(([, v]) => v && typeof v === 'object')
     .map(([variant, v]) => rows('TCGplayer, ' + esc(variant), v, '$ US')).join('');
@@ -390,31 +486,181 @@ function spark(h) {
 function render() {
   if (document.activeElement?.closest?.('#items')) return; // ne pas effacer une saisie en cours
   const totals = {};
+  const gain = (n, code) => `<b class="${n < 0 ? 'down' : 'up'}">${n >= 0 ? '+' : ''}${fmt(n, code)}</b>`;
   $('items').innerHTML = Object.entries(coll).map(([key, c]) => {
-    const last = c.history.at(-1), first = c.history[0];
+    const last = c.history.at(-1), qty = Number(c.qty);
+    let code = settings.currency, value = null, paid = null;
     if (last) {
-      const t = totals[last.cur] ||= {value: 0, gain: 0};
-      t.value += last.v * c.qty;
-      if (c.paid != null) t.gain += (last.v - c.paid) * c.qty;
+      value = c.myValue != null ? convert(c.myValue, c.myCur, code) : convert(last.v, CODE[last.cur], code);
+      if (value == null) { code = CODE[last.cur]; value = last.v; } // pas de taux de change
+      if (c.paid != null) paid = convert(c.paid, c.paidCur || CODE[last.cur], code);
+      const t = totals[code] ||= {value: 0, paid: 0, profit: 0};
+      t.value += value * qty;
+      if (paid != null) { t.paid += paid * qty; t.profit += (value - paid) * qty; }
     }
-    const diff = last && first ? last.v - first.v : 0;
-    return `<div class="item" data-key="${esc(key)}"><img src="${esc(c.image)}/low.webp" alt="">
+    return `<div class="item" data-key="${esc(key)}"><img src="${photos[key]?.[0]?.src ?? esc(c.image) + '/low.webp'}" alt="">
       <div><b>${esc(c.name)}</b> <small>${esc(c.id)}</small><br>
-      ${last ? `${last.v.toFixed(2)} ${last.cur} <span class="${diff < 0 ? 'down' : 'up'}">${diff >= 0 ? '+' : ''}${diff.toFixed(2)}</span>` : 'prix en attente'}<br>
-      ${spark(c.history)}<br>
-      Qté <input type="number" min="0" data-f="qty" value="${Number(c.qty)}">
-      Payé <input type="number" min="0" step="0.01" data-f="paid" value="${c.paid == null ? '' : Number(c.paid)}"></div></div>`;
+      Prix payé, par carte (${code}) <input type="number" inputmode="decimal" min="0" step="0.01" data-f="paid" data-cur="${code}" value="${paid == null ? '' : +paid.toFixed(2)}"><br>
+      Valeur actuelle${c.myValue != null ? ' (mon estimation)' : ''} : <b>${last ? fmt(value * qty, code) : 'en attente'}</b><br>
+      Profit : ${paid == null ? '<small>entrez le prix payé</small>' : gain((value - paid) * qty, code)}<br>
+      Qté <input type="number" min="0" data-f="qty" value="${qty}"> ${spark(c.history)}<br>
+      <button class="alt">Ouvrir la fiche</button></div></div>`;
   }).join('') || '<p>Aucune carte pour le moment.</p>';
-  $('total').innerHTML = Object.entries(totals).map(([cur, t]) =>
-    `Valeur : <b>${t.value.toFixed(2)} ${esc(cur)}</b> · gain sur le prix payé : ${t.gain.toFixed(2)} ${esc(cur)}`).join('<br>');
+  $('total').innerHTML = Object.entries(totals).map(([code, t]) =>
+    `Valeur : <b>${fmt(t.value, code)}</b> · profit : ${gain(t.profit, code)}`).join('<br>');
 }
 $('items').onchange = e => {
   const key = e.target.closest('.item').dataset.key, f = e.target.dataset.f;
   const n = e.target.value === '' ? null : Math.max(0, Number(e.target.value));
-  if (f === 'qty' && n === 0) delete coll[key];
+  if (f === 'qty' && n === 0) {
+    if (!confirm('Retirer cette carte et ses photos ?')) { e.target.blur(); return render(); }
+    delete coll[key]; delete photos[key]; storePhotos(key);
+  }
   else coll[key][f] = f === 'qty' ? Math.round(n || 1) : n;
+  if (f === 'paid') coll[key].paidCur = e.target.dataset.cur;
   save(); e.target.blur(); render();
 };
+$('items').onclick = e => {
+  if (e.target.closest('input')) return;
+  const item = e.target.closest('.item');
+  if (item) openSheet(item.dataset.key);
+};
+
+/* ---------- Photos (gardées sur le téléphone) ---------- */
+const photos = {};
+const photoDB = new Promise((ok, ko) => {
+  const q = indexedDB.open('photos', 1);
+  q.onupgradeneeded = () => q.result.createObjectStore('photos');
+  q.onsuccess = () => ok(q.result); q.onerror = () => ko(q.error);
+});
+async function storePhotos(key) {
+  try {
+    const tx = (await photoDB).transaction('photos', 'readwrite');
+    photos[key]?.length ? tx.objectStore('photos').put(photos[key], key) : tx.objectStore('photos').delete(key);
+    tx.onabort = () => alert('Photo non enregistrée : espace insuffisant ?');
+  } catch { alert('Ce navigateur ne permet pas d’enregistrer les photos.'); }
+}
+async function restorePhotos() {
+  try {
+    const q = (await photoDB).transaction('photos').objectStore('photos').openCursor();
+    q.onsuccess = () => { const c = q.result; if (!c) return render(); photos[c.key] = c.value; c.continue(); };
+  } catch (e) { console.warn(e); }
+}
+async function shrink(file) { // réduit la photo à 1200 px
+  const url = URL.createObjectURL(file), im = new Image();
+  im.src = url; await im.decode(); URL.revokeObjectURL(url);
+  const k = Math.min(1, 1200 / Math.max(im.width, im.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+  c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+  return c;
+}
+
+/* ---------- Ajout par photo ---------- */
+async function guess(canvas) {
+  await waitCV();
+  frame.width = canvas.width; frame.height = canvas.height;
+  frame.getContext('2d').drawImage(canvas, 0, 0);
+  const {src, quads} = findQuads();
+  const boxes = [.98, .9, .8, .7, .6].map(k => {
+    const h = Math.min(frame.height, frame.width * H / W) * k, w = h * W / H;
+    const x = (frame.width - w) / 2, y = (frame.height - h) / 2;
+    return [{x, y}, {x: x + w, y}, {x: x + w, y: y + h}, {x, y: y + h}];
+  });
+  const best = identify(src, [...quads.slice(0, 1), ...boxes]);
+  src.delete();
+  return best.filter(b => b[1] <= MAYBE).map(b => b[0]);
+}
+$('addPhoto').onclick = () => $('shot').click();
+$('shot').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const panel = $('panel');
+  panel.hidden = false; panel.textContent = 'Lecture de la photo…';
+  let pic, found = [];
+  try { pic = (await shrink(file)); } catch { panel.hidden = true; return alert('Photo illisible.'); }
+  const data = pic.toDataURL('image/jpeg', 0.82);
+  try { found = await guess(pic); } catch (err) { console.warn(err); }
+  panel.innerHTML = `<button id="close">Annuler</button><div class="photos"><figure><img src="${data}" alt=""></figure></div>
+    <p>${found.length ? 'Quelle est cette carte ?' : 'Carte non reconnue : cherchez-la par son nom.'}</p><div id="choices"></div>
+    <label>Chercher : <input id="find" placeholder="Nom de la carte"></label><div id="matches"></div>`;
+  const button = (key, box) => {
+    const r = refs.get(key), b = document.createElement('button');
+    b.className = 'alt'; b.textContent = `${r.name} (${r.id})`;
+    b.onclick = () => {
+      addToColl(key);
+      (photos[key] ||= []).push({type: 'Face', src: data});
+      storePhotos(key); render(); openSheet(key);
+    };
+    box.append(b);
+  };
+  found.forEach(k => button(k, $('choices')));
+  $('find').oninput = () => {
+    const q = $('find').value.trim().toLowerCase();
+    $('matches').innerHTML = '';
+    if (q.length >= 3) [...refs].filter(([, r]) => (r.name + ' ' + r.id).toLowerCase().includes(q))
+      .slice(0, 20).forEach(([k]) => button(k, $('matches')));
+  };
+  $('close').onclick = () => panel.hidden = true;
+};
+
+/* ---------- Fiche d'une carte de ma collection ---------- */
+const STATES = ['', 'Neuve (Mint)', 'Quasi neuve (NM)', 'Légèrement jouée (LP)', 'Modérément jouée (MP)', 'Très jouée (HP)', 'Abîmée'];
+const GRADERS = ['Non gradée', 'PSA', 'BGS', 'CGC', 'Autre'];
+const options = (list, chosen) => list.map(v => `<option ${v === chosen ? 'selected' : ''}>${v}</option>`).join('');
+async function openSheet(key) {
+  const c = coll[key], panel = $('panel');
+  if (!c) return;
+  const last = c.history.at(-1), code = settings.currency;
+  const mine = c.myValue != null ? convert(c.myValue, c.myCur, code) : null;
+  panel.hidden = false;
+  panel.innerHTML = `<button id="close">Fermer</button>
+    <h2>${esc(c.name)} <small>${esc(c.id)}</small></h2>
+    <h3>Mes photos</h3>
+    <div class="photos">${(photos[key] || []).map((p, i) => `<figure><img src="${p.src}" alt="">
+      <figcaption>${esc(p.type)} <button class="alt" data-del="${i}">Supprimer</button></figcaption></figure>`).join('') || '<p>Aucune photo.</p>'}</div>
+    <p>${['Face', 'Dos', 'Côté', 'Détail'].map(t => `<button class="alt" data-add="${t}">+ ${t}</button>`).join('')}</p>
+    <input type="file" id="more" accept="image/*" hidden>
+    <h3>Gradation</h3>
+    <label>État / propreté <select data-s="state">${options(STATES, c.state || '')}</select></label>
+    <label>Société de gradation <select data-s="grader">${options(GRADERS, c.grader || GRADERS[0])}</select></label>
+    <label>Note (1 à 10) <input class="small" type="number" min="1" max="10" step="0.5" data-s="grade" value="${c.grade ?? ''}"></label>
+    <label>Remarques (coins, centrage, rayures)<textarea data-s="notes" rows="3">${esc(c.notes)}</textarea></label>
+    <h3>Prix</h3>
+    <p>Marché, carte non gradée : <b>${last ? show(last.v, last.cur) : 'en attente'}</b></p>
+    <label>Mon estimation pour ma carte (${code}) <input class="small" type="number" min="0" step="0.01" data-s="myValue" value="${mine == null ? '' : +mine.toFixed(2)}"></label>
+    <p><small>Laissez vide pour utiliser le prix du marché.</small></p>
+    <p><a id="sold" target="_blank" rel="noopener">Voir les ventes récentes sur eBay</a></p>`;
+  const link = () => {
+    const grade = c.grader && c.grader !== GRADERS[0] ? ` ${c.grader} ${c.grade ?? ''}` : '';
+    $('sold').href = `https://www.ebay.ca/sch/i.html?_nkw=${encodeURIComponent(`pokemon ${c.name} ${c.id.split('-').pop()}${grade}`)}&LH_Sold=1&LH_Complete=1`;
+  };
+  link();
+  let type = 'Face';
+  $('close').onclick = () => panel.hidden = true;
+  panel.querySelectorAll('[data-add]').forEach(b => b.onclick = () => { type = b.dataset.add; $('more').click(); });
+  panel.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    if (!confirm('Supprimer cette photo ?')) return;
+    photos[key].splice(+b.dataset.del, 1); storePhotos(key); render(); openSheet(key);
+  });
+  $('more').onchange = async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      (photos[key] ||= []).push({type, src: (await shrink(file)).toDataURL('image/jpeg', 0.82)});
+      storePhotos(key); render(); openSheet(key);
+    } catch { alert('Photo illisible.'); }
+  };
+  panel.querySelectorAll('[data-s]').forEach(el => el.onchange = () => {
+    const f = el.dataset.s;
+    if (f === 'grade' || f === 'myValue') c[f] = el.value === '' ? null : Math.max(0, Number(el.value));
+    else c[f] = el.value;
+    if (f === 'myValue') c.myCur = code;
+    save(); render(); link();
+  });
+}
+
 $('search').oninput = () => {
   const q = $('search').value.trim().toLowerCase();
   $('results').innerHTML = '';
@@ -426,16 +672,21 @@ $('search').oninput = () => {
     $('results').append(b);
   });
 };
-$('showColl').onclick = () => {
-  const open = $('coll').hidden;
-  $('coll').hidden = !open; $('stage').hidden = open;
-  $('showColl').textContent = open ? 'Retour au scan' : 'Ma collection';
-  if (open) render();
-};
-$('refresh').onclick = refreshAll;
+function view(name) {
+  $('stage').hidden = name !== 'scan';
+  $('coll').hidden = name !== 'coll';
+  $('settings').hidden = name !== 'set';
+  $('panel').hidden = true;
+  $('showColl').textContent = name === 'coll' ? '📷 Retour au scan' : '📚 Ma collection';
+  $('showSet').textContent = name === 'set' ? '📷 Retour au scan' : '⚙️ Réglages';
+  if (name === 'coll') { render(); refreshAll(); }
+}
+$('showColl').onclick = () => view($('coll').hidden ? 'coll' : 'scan');
+$('showSet').onclick = () => view($('settings').hidden ? 'set' : 'scan');
+$('refresh').onclick = () => { loadRates(); refreshAll(); };
 $('export').onclick = () => {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(coll)], {type: 'application/json'}));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(Object.fromEntries(Object.entries(coll).map(([k, c]) => [k, {...c, photos: photos[k]}])))], {type: 'application/json'}));
   a.download = 'ma-collection.json'; a.click();
 };
 $('import').onclick = () => $('file').click();
@@ -443,7 +694,14 @@ $('file').onchange = async e => {
   try {
     const data = JSON.parse(await e.target.files[0].text());
     if (!Object.values(data).every(c => c.id && c.name && Array.isArray(c.history) &&
-        c.history.every(h => Number.isFinite(h.v) && ['$ US', '€'].includes(h.cur)))) throw 0;
+        c.history.every(h => Number.isFinite(h.v) && ['$ US', '€'].includes(h.cur)) &&
+        (c.myValue == null || (Number.isFinite(c.myValue) && ['CAD', 'USD', 'EUR'].includes(c.myCur))) &&
+        (c.grade == null || Number.isFinite(c.grade)) &&
+        (c.photos || []).every(p => /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(p.src)))) throw 0;
+    const old = Object.keys(photos);
+    for (const k of old) delete photos[k];
+    for (const [k, c] of Object.entries(data)) { if (c.photos) photos[k] = c.photos; delete c.photos; }
+    new Set([...old, ...Object.keys(photos)]).forEach(storePhotos);
     coll = data; save(); render();
   } catch { alert('Fichier non valide.'); }
 };
@@ -451,32 +709,57 @@ $('file').onchange = async e => {
 overlay.addEventListener('click', e => {
   const b = overlay.getBoundingClientRect();
   const x = (e.clientX - b.left) * overlay.width / b.width, y = (e.clientY - b.top) * overlay.height / b.height;
-  const hit = shown.find(({q}) => q.every((p, i) => {
+  const hit = shown.find(({tag}) => x >= tag.x && x <= tag.x + tag.width && y >= tag.y && y <= tag.y + 64)
+    || shown.find(({q}) => q.every((p, i) => {
     const n = q[(i + 1) % 4];
     return (n.x - p.x) * (y - p.y) - (n.y - p.y) * (x - p.x) >= 0;
   }));
   if (hit) openCard(hit.key, hit.alts);
 });
 
+async function startCamera() {
+  try {
+    video.srcObject = await navigator.mediaDevices.getUserMedia(
+      {video: {facingMode: 'environment', width: {ideal: 1920}}, audio: false});
+    await video.play();
+    $('start').textContent = '▶ Commencer le scan';
+  } catch {
+    $('start').textContent = 'Autoriser la caméra';
+    status('Caméra inaccessible : autorisez-la et ouvrez le site en https.');
+  }
+}
+function stopScan() {
+  scanning = false; shown = []; tracks = [];
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+  $('start').textContent = '▶ Commencer le scan';
+}
 $('start').onclick = async () => {
+  if (!video.srcObject) return startCamera();
+  if (scanning) return stopScan();
+  if (!refs.size) return status('La liste des cartes n’est pas encore chargée.');
   $('start').disabled = true;
   try {
     status('Préparation…');
     await waitCV();
-    video.srcObject = await navigator.mediaDevices.getUserMedia(
-      {video: {facingMode: 'environment', width: {ideal: 1280}}, audio: false});
-    await video.play();
-    status('Posez les cartes à plat sur un fond uni et contrasté. Touchez une carte pour les détails.');
-    scan();
-  } catch (e) {
-    $('start').disabled = false;
-    status(e.message === 'OpenCV' ? 'Le module de détection ne charge pas.' : 'Caméra inaccessible : autorisez-la et ouvrez le site en https.');
-  }
+    scanning = true;
+    $('start').textContent = '⏸ Arrêter le scan';
+    status('Placez la carte dans le cadre, sur un fond uni. Touchez-la pour les détails.');
+  } catch { status('Le module de détection ne charge pas.'); }
+  $('start').disabled = false;
 };
-$('lang').onchange = loadSets;
-$('add').onclick = addSet;
-$('all').onclick = addAll;
-restoreRefs().then(loadSets);
+const saveSettings = () => { try { localStorage.setItem('settings', JSON.stringify(settings)); } catch {} };
+$('lang').value = settings.lang;
+$('currency').value = settings.currency;
+$('vibrate').checked = settings.vibrate;
+$('lang').onchange = () => { settings.lang = $('lang').value; saveSettings(); stopScan(); refs.clear(); loadIndex(); };
+$('currency').onchange = () => { settings.currency = $('currency').value; saveSettings(); };
+$('vibrate').onchange = () => { settings.vibrate = $('vibrate').checked; saveSettings(); };
+modeLabel();
+loadIndex();
+loadRates();
+restorePhotos();
+startCamera();
+scan();
 </script>
 </body>
 </html>
