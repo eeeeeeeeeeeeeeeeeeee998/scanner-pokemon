@@ -60,7 +60,7 @@ nav button{flex:1}
 </head>
 <body>
 <div id="stage"><video id="video" autoplay playsinline muted></video><canvas id="overlay"></canvas>
-  <button id="mode"></button>
+  
   <button id="start">▶ Commencer le scan</button></div>
 <nav><button id="showColl">📚 Ma collection</button><button id="showSet">⚙️ Réglages</button></nav>
 <div id="status">Chargement…</div>
@@ -306,7 +306,7 @@ function track(found) {
     tracks = tracks.filter(t => Math.hypot(middle(t.q).x - m.x, middle(t.q).y - m.y) > reach);
     tracks.push({...f, seen: now});
   }
-  return tracks = tracks.filter(t => now - t.seen < 1200);
+  return tracks = tracks.filter(t => now - t.seen < 450);
 }
 function drawCard(t) {
   const {q, key} = t;
@@ -314,7 +314,7 @@ function drawCard(t) {
   ctx.strokeStyle = '#3f6'; ctx.lineWidth = 4;
   ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
   ctx.closePath(); ctx.stroke();
-  if (gridSize()[0] > 1) {
+  if (false) {
     const x = Math.min(...q.map(p => p.x)), w = Math.max(...q.map(p => p.x)) - x, y = Math.max(...q.map(p => p.y)) - 56;
     ctx.fillStyle = '#000d'; ctx.fillRect(x, y, w, 56);
     ctx.fillStyle = '#3f6'; ctx.textAlign = 'center';
@@ -350,59 +350,51 @@ function scanCell(src, c) {
     [[.92,0,0],[.85,0,0],[.99,0,0],[.92,-.04,0],[.92,.04,0],[.92,0,-.04],[.92,0,.04]].map(v => crop(...v)));
 }
 const gridSize = () => GRIDS[settings.grid] || GRIDS[0];
-function modeLabel() {
-  const [c, r] = gridSize();
-  $('mode').textContent = c === 1 ? '▢ 1 carte' : `▦ Classeur ${c} × ${r}`;
+// Mode libre : cherche les contours de cartes partout dans l'image.
+// Confirmation temporelle pour limiter les faux positifs.
+let candidates = [];
+function confirmDetected(found) {
+  const now = Date.now();
+  const center = q => ({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2});
+  const next = [];
+  const confirmed = [];
+  for (const f of found) {
+    const c = center(f.q);
+    const width = Math.hypot(f.q[1].x-f.q[0].x,f.q[1].y-f.q[0].y);
+    const prior = candidates.find(t => t.key === f.key && Math.hypot(t.x-c.x,t.y-c.y) < Math.max(22,width*.4));
+    const count = prior ? prior.count+1 : 1;
+    next.push({key:f.key,x:c.x,y:c.y,count,seen:now});
+    if (count>=3) confirmed.push(f);
+  }
+  candidates=next;
+  return confirmed;
 }
-$('mode').onclick = () => {
-  settings.grid = ((settings.grid || 0) + 1) % GRIDS.length;
-  shown = []; tracks = []; ctx.clearRect(0, 0, overlay.width, overlay.height);
-  modeLabel(); saveSettings();
-};
-
 function scan() {
   if (scanning && video.videoWidth && $('panel').hidden && !$('stage').hidden) {
-    const vw = video.videoWidth, vh = video.videoHeight, ar = $('stage').clientWidth / $('stage').clientHeight;
-    const sw = Math.min(vw, vh * ar), sh = Math.min(vh, vw / ar), s = Math.min(1, 960 / Math.max(sw, sh));
-    frame.width = overlay.width = Math.round(sw * s);
-    frame.height = overlay.height = Math.round(sh * s);
-    frame.getContext('2d', {willReadFrequently: true})
-      .drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, frame.width, frame.height);
+    const vw=video.videoWidth,vh=video.videoHeight,ar=$('stage').clientWidth/$('stage').clientHeight;
+    const sw=Math.min(vw,vh*ar),sh=Math.min(vh,vw/ar),scale=Math.min(1,960/Math.max(sw,sh));
+    frame.width=overlay.width=Math.round(sw*scale);
+    frame.height=overlay.height=Math.round(sh*scale);
+    frame.getContext('2d',{willReadFrequently:true}).drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,frame.width,frame.height);
     try {
-      const {src, quads} = findQuads();
-      clue = null;
-      const [cols, rows] = gridSize(), grid = cols > 1 ? cells(cols, rows) : null;
-      let found = grid ? grid.map(c => scanCell(src, c)).filter(Boolean)
-        : quads.slice(0, 9).map(q => recognize(src, q)).filter(Boolean);
-      let box = null;
-      if (!grid && !found.length) { // aucune carte trouvée seule : on lit le cadre guide
-        const h = Math.min(frame.height * 0.7, frame.width * 0.8 * H / W), w = h * W / H;
-        const x = (frame.width - w) / 2, y = (frame.height - h) / 2;
-        const guide = [{x, y}, {x: x + w, y}, {x: x + w, y: y + h}, {x, y: y + h}];
-        // la carte n'est jamais parfaitement alignée : on essaie plusieurs découpes
-        const variants = [[1,0,0],[.9,0,0],[.95,0,0],[1.06,0,0],[1,-.04,0],[1,.04,0],[1,0,-.04],[1,0,.04]]
-          .map(([k, dx, dy]) => guide.map(p => ({x: x + w / 2 + (p.x - x - w / 2) * k + dx * w, y: y + h / 2 + (p.y - y - h / 2) * k + dy * h})));
-        const hit = recognize(src, guide, variants);
-        if (hit) found = [hit]; else box = [x, y, w, h];
+      const {src,quads}=findQuads();
+      clue=null;
+      const found=[];
+      for(const q of quads.slice(0,18)) {
+        const best=identify(src,[q]);
+        if(!best.length || best[0][1]>215) continue;
+        const other=best.find(([k])=>refs.get(k).name!==refs.get(best[0][0]).name);
+        if(other && other[1]-best[0][1]<24) continue;
+        found.push({q,key:best[0][0],alts:best.slice(1).map(x=>x[0])});
       }
-      shown = track(found);
-      if (!shown.length && box) {
-        ctx.setLineDash([14, 10]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
-        ctx.strokeRect(...box); ctx.setLineDash([]);
-      }
-      if (grid) {
-        ctx.strokeStyle = '#fff9'; ctx.lineWidth = 2;
-        grid.forEach(c => ctx.strokeRect(c.x, c.y, c.w, c.h));
-      }
+      shown=track(confirmDetected(found));
       shown.forEach(drawCard);
-      if (!shown.length && clue) status(`Pas encore sûr. Piste : ${clue.name} (écart ${clue.d}, plus bas = mieux)`);
-      else if (shown.length) status('Carte reconnue. Touchez-la pour les détails.');
+      status(shown.length ? `${shown.length} carte(s) reconnue(s). Touchez une carte pour les details.` : 'Recherche des cartes dans toute l’image…');
       src.delete();
-    } catch (e) { console.error(e); status('Erreur de lecture : ' + e.message); }
+    } catch(e) {console.error(e);status('Erreur de lecture : '+e.message);}
   }
-  setTimeout(scan, 250);
+  setTimeout(scan,250);
 }
-
 /* ---------- Fiche détaillée ---------- */
 async function openCard(key, alts) {
   const panel = $('panel'), r = refs.get(key);
@@ -729,7 +721,7 @@ async function startCamera() {
   }
 }
 function stopScan() {
-  scanning = false; shown = []; tracks = [];
+  scanning = false; shown = []; tracks = []; candidates = [];
   ctx.clearRect(0, 0, overlay.width, overlay.height);
   $('start').textContent = '▶ Commencer le scan';
 }
@@ -754,7 +746,6 @@ $('vibrate').checked = settings.vibrate;
 $('lang').onchange = () => { settings.lang = $('lang').value; saveSettings(); stopScan(); refs.clear(); loadIndex(); };
 $('currency').onchange = () => { settings.currency = $('currency').value; saveSettings(); };
 $('vibrate').onchange = () => { settings.vibrate = $('vibrate').checked; saveSettings(); };
-modeLabel();
 loadIndex();
 loadRates();
 restorePhotos();
