@@ -381,9 +381,33 @@ function scan() {
         if(rival&&rival[1]-ranking[0][1]<18)continue;
         found.push({q,key:ranking[0][0],alts:ranking.slice(1).map(x=>x[0])});
       }
+      // Secours : carte au centre, meme si OpenCV ne trouve aucun contour.
+      // Ne l'utilise que si la zone contient des details (pas un fond uni).
+      if(!found.length) {
+        const h=Math.min(frame.height*.68,frame.width*.78*H/W),w=h*W/H;
+        const x=(frame.width-w)/2,y=(frame.height-h)/2;
+        const sample=document.createElement('canvas');sample.width=32;sample.height=44;
+        const sc=sample.getContext('2d',{willReadFrequently:true});
+        sc.drawImage(frame,x+w*.12,y+h*.12,w*.76,h*.76,0,0,32,44);
+        const px=sc.getImageData(0,0,32,44).data;
+        let sum=0,sq=0,edges=0;
+        const light=[];
+        for(let i=0;i<px.length;i+=4){const v=.2126*px[i]+.7152*px[i+1]+.0722*px[i+2];light.push(v);sum+=v;sq+=v*v;}
+        for(let yy=1;yy<43;yy++)for(let xx=1;xx<31;xx++){const i=yy*32+xx;if(Math.abs(light[i]-light[i-1])+Math.abs(light[i]-light[i-32])>32)edges++;}
+        const variance=sq/light.length-(sum/light.length)**2;
+        if(variance>160&&edges>40){
+          const crop=(k,dx,dy)=>{const ww=w*k,hh=h*k,xx=x+(w-ww)/2+dx*w,yy=y+(h-hh)/2+dy*h;return [{x:xx,y:yy},{x:xx+ww,y:yy},{x:xx+ww,y:yy+hh},{x:xx,y:yy+hh}];};
+          const variants=[[1,0,0],[.92,0,0],[.85,0,0],[1.05,0,0],[1,-.04,0],[1,.04,0],[1,0,-.04],[1,0,.04]].map(v=>crop(...v));
+          const best=identify(src,variants);
+          if(best.length&&best[0][1]<=275){
+            const rival=best.find(([key])=>refs.get(key).name!==refs.get(best[0][0]).name);
+            if(!rival||rival[1]-best[0][1]>=15)found.push({q:crop(1,0,0),key:best[0][0],alts:best.slice(1).map(v=>v[0])});
+          }
+        }
+      }
       shown=track(stableHits(found));
       shown.forEach(drawCard);
-      status(shown.length?`${shown.length} carte(s) reconnue(s). Touchez une carte pour les details.`:'Recherche automatique des cartes…');
+      status(shown.length?`${shown.length} carte(s) reconnue(s). Touchez une carte pour les details.`:`Recherche automatique : ${quads.length} contour(s) de carte potentiel(s). Visez une carte au centre si rien n’apparaît.`);
       src.delete();
     }catch(e){console.error(e);status('Erreur de lecture : '+e.message);}
   }
