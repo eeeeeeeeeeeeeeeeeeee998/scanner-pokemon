@@ -102,10 +102,11 @@ nav button{padding:12px 4px;font-size:14px}
   <h2>Réglages</h2>
   <label>Langue des cartes <select id="lang"><option value="en">Anglais</option><option value="fr">Français</option></select></label>
   <label>Monnaie <select id="currency"><option value="CAD">Dollar canadien</option><option value="USD">Dollar américain</option><option value="EUR">Euro</option></select></label>
+  <label>Carte coûteuse à partir de <input type="number" id="min" min="0" step="1" style="width:90px"> (dans votre monnaie)</label>
   <label><input type="checkbox" id="vibrate"> Vibrer quand une carte est reconnue</label>
   <p><button id="test">🔧 Tester les prix</button></p>
   <pre id="report"></pre>
-  <p>Version 12</p>
+  <p>Version 13</p>
   <p>Ma collection : <button id="export">Sauvegarder</button> <button id="import">Restaurer</button></p>
   <input type="file" id="file" accept=".json" hidden>
 </div>
@@ -124,7 +125,7 @@ const prices = new Map();        // clé -> fiche complète
 let shown = [], scanning = false;
 
 /* ---------- Réglages et monnaie ---------- */
-const settings = {lang: 'fr', currency: 'CAD', vibrate: true};
+const settings = {lang: 'fr', currency: 'CAD', min: 10, vibrate: true};
 let rates = {USD: 1};
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem('settings')));
@@ -347,8 +348,13 @@ function track(found) {
     tracks = tracks.filter(t => Math.hypot(middle(t.q).x - m.x, middle(t.q).y - m.y) > reach);
     tracks.push({...f, seen: now});
   }
-  return tracks = tracks.filter(t => now - t.seen < 1200);
+  return tracks = tracks.filter(t => now - t.seen < (gridSize()[0] > 1 ? 5000 : 1200));
 }
+function worth(d) { // prix dans la monnaie choisie
+  const p = priceOf(d);
+  return p ? convert(p.v, CODE[p.cur], settings.currency) ?? p.v : null;
+}
+const costly = d => (worth(d) ?? -1) >= settings.min;
 function drawCard(t) {
   const {q, key} = t;
   const entry = fetchCard(key);
@@ -356,13 +362,15 @@ function drawCard(t) {
   ctx.strokeStyle = '#3f6'; ctx.lineWidth = 4;
   ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
   ctx.closePath(); ctx.stroke();
+  const gold = costly(entry.data);
   if (gridSize()[0] > 1) {
     const x = Math.min(...q.map(p => p.x)), w = Math.max(...q.map(p => p.x)) - x, y = Math.max(...q.map(p => p.y)) - 56;
     ctx.fillStyle = '#000d'; ctx.fillRect(x, y, w, 56);
-    ctx.fillStyle = '#3f6'; ctx.textAlign = 'center';
+    ctx.fillStyle = gold ? '#ffd400' : '#3f6'; ctx.textAlign = 'center';
     ctx.font = '18px system-ui'; ctx.fillText(lines[0], x + w / 2, y + 20, w - 6);
     ctx.font = 'bold 26px system-ui'; ctx.fillText(lines[1], x + w / 2, y + 48, w - 6);
     ctx.textAlign = 'left';
+    if (gold) { ctx.strokeStyle = '#ffd400'; ctx.lineWidth = 8; ctx.stroke(); }
     t.tag = {x, y, width: w};
     return;
   }
@@ -404,9 +412,9 @@ $('mode').onclick = () => {
 
 let foundHTML = '';
 function listFound() {
-  const html = shown.map(t => {
+  const html = [...shown].sort((a, b) => (worth(fetchCard(b.key).data) ?? -1) - (worth(fetchCard(a.key).data) ?? -1)).map(t => {
     const e = fetchCard(t.key);
-    return `<button class="alt" data-key="${esc(t.key)}">${esc(refs.get(t.key)?.name)} : <b>${esc(e.error ? 'erreur ' + e.error : label(e.data))}</b></button>`;
+    return `<button class="alt" data-key="${esc(t.key)}">${costly(e.data) ? '⭐ ' : ''}${esc(refs.get(t.key)?.name)} : <b>${esc(e.error ? 'erreur ' + e.error : label(e.data))}</b></button>`;
   }).join('');
   if (html && html !== foundHTML) { foundHTML = html; $('found').innerHTML = html; } // le dernier prix reste affiché
 }
@@ -415,6 +423,7 @@ $('found').onclick = e => {
   if (b) openCard(b.dataset.key, []);
 };
 
+let next = 0;
 function scan() {
   if (scanning && video.videoWidth && $('panel').hidden && !$('stage').hidden) {
     const vw = video.videoWidth, vh = video.videoHeight, ar = $('stage').clientWidth / $('stage').clientHeight;
@@ -427,7 +436,7 @@ function scan() {
       const {src, quads} = findQuads();
       clue = null;
       const [cols, rows] = gridSize(), grid = cols > 1 ? cells(cols, rows) : null;
-      let found = grid ? grid.map(c => scanCell(src, c)).filter(Boolean)
+      let found = grid ? [0, 1, 2].map(() => scanCell(src, grid[next++ % grid.length])).filter(Boolean)
         : quads.slice(0, 9).map(q => recognize(src, q)).filter(Boolean);
       let box = null;
       if (!grid && !found.length) { // aucune carte trouvée seule : on lit le cadre guide
@@ -987,6 +996,8 @@ const saveSettings = () => { try { localStorage.setItem('settings', JSON.stringi
 $('lang').value = settings.lang;
 $('currency').value = settings.currency;
 $('vibrate').checked = settings.vibrate;
+$('min').value = settings.min;
+$('min').onchange = () => { settings.min = Math.max(0, Number($('min').value) || 0); saveSettings(); };
 $('lang').onchange = () => { settings.lang = $('lang').value; saveSettings(); stopScan(); refs.clear(); loadIndex(); };
 $('currency').onchange = () => { settings.currency = $('currency').value; saveSettings(); };
 $('vibrate').onchange = () => { settings.vibrate = $('vibrate').checked; saveSettings(); };
